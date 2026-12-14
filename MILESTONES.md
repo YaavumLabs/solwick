@@ -16,7 +16,7 @@ These are simplifications for the hackathon build. Each one is disclosed in the 
 2. **Equal shares and a bitmap.** A drop stores the share size, the slot count and a claimed-slot bitmap. The roster commitment is a single hash stored on the drop. Per-guest membership proofs wait until M6.
 3. **One identity provider.** GitHub only, matched on the stable numeric account ID, never the username.
 4. **Devnet only.** One test mint named `DEMO-BONK` with the same decimals as BONK. Mainnet BONK prices from CoinGecko are shown only as a labeled reference. No swap is executed.
-5. **Stack.** Anchor 1.0.2 program on the original Token Program with checked transfers, built in the pinned image `solanafoundation/anchor:v1.0.2`. Next.js 16 (App Router, TypeScript) for the website and API routes. Postgres for records. Vercel for hosting. Solana wallet adapter and `@solana/web3.js` 1.x for signing, because the Anchor client and the wallet adapter both require the 1.x line.
+5. **Stack.** Anchor 1.2.2 program on the original Token Program with checked transfers, compiled for SBPF v3 in the image from `docker/Dockerfile` (the Anchor 1.0.2 image plus the Solana 4.x build tools). Next.js 16 (App Router, TypeScript) for the website and API routes. Postgres for records. Vercel for hosting. Solana wallet adapter and `@solana/web3.js` 1.x for signing, because the Anchor client and the wallet adapter both require the 1.x line.
 6. **Sign-in written for this repo.** GitHub sign-in is a small OAuth flow with no auth library: PKCE, a state value, a single-use flow bound to the browser that started it, and a short claim session. A recipient needs no account. It follows the pattern Dots Pay uses but shares no code with it (decided 14 December).
 
 ## Hackathon milestones
@@ -39,25 +39,32 @@ These are simplifications for the hackathon build. Each one is disclosed in the 
 ### M1 · Solana program
 **Target:** 15 December, 00:00
 
-- [ ] `create_drop`: create the drop account and vault, lock the exact units, and store mint, expiry, refund wallet, approver, share size, slot count, roster commitment, optional parent and depth.
-- [ ] `claim`: require the approver and recipient signatures, check the slot is unused and the deadline has not passed, mark the slot and pay once.
-- [ ] `claim_and_pass`: consume one slot, pay the kept units and fund a child drop from the parent vault in the same instruction. The child's refund wallet is the person passing it on. Cap depth at five.
-- [ ] `refund_expired`: callable by anyone at or after expiry, pays only unclaimed units to the stored refund wallet.
-- [ ] `close_drop` if time allows.
-- [ ] Deploy to devnet.
+- [x] `create_drop`: create the drop account and vault, lock the exact units, and store mint, expiry, refund wallet, approver, share size, slot count, roster commitment, optional parent and depth.
+- [x] `claim`: require the approver and recipient signatures, check the slot is unused and the deadline has not passed, mark the slot and pay once.
+- [x] `claim_and_pass`: consume one slot, pay the kept units and fund a child drop from the parent vault in the same instruction. The child's refund wallet is the person passing it on. Cap depth at five.
+- [x] `refund_expired`: callable by anyone at or after expiry, pays only unclaimed units to the stored refund wallet.
+- [ ] `close_drop` if time allows. Not built: settled gifts keep their accounts, so rent is not reclaimed.
+- [x] Deploy to devnet: program `2kfSWENGNzpoo27HvWaX7RGovC4Kb5xGhrXir39PHyzd`.
+- [x] Run the whole story on devnet with real transactions (`pnpm smoke --refund`). The transaction links are in the README.
 
 Tests (spec section 10):
 
-- [ ] 10M funded, split 6M / 4M, then 3M / 1M, final balances 6M, 3M and 1M with zero outstanding.
-- [ ] A second claim on the same slot fails.
-- [ ] A claim without the approver signature fails.
-- [ ] A failed child creation rolls back the kept payout.
-- [ ] A claim succeeds strictly before the deadline, a refund succeeds at or after it, never both for the same units.
-- [ ] An expired child returns its units to the person who passed it on, not the original sender.
-- [ ] Seven guests and 100 base units reserve 14 each, fund 98 and leave 2 with the host.
-- [ ] A different mint with the same name is rejected.
+- [x] 10M funded, split 6M / 4M, then 3M / 1M, final balances 6M, 3M and 1M with zero outstanding.
+- [x] A second claim on the same slot fails.
+- [x] A claim without the approver signature fails.
+- [x] A failed child creation rolls back the kept payout.
+- [x] A claim succeeds strictly before the deadline, a refund succeeds at or after it, never both for the same units.
+- [x] An expired child returns its units to the person who passed it on, not the original sender.
+- [x] Seven guests and 100 base units reserve 14 each, fund 98 and leave 2 with the host.
+- [x] A different mint with the same name is rejected.
 
-**Done when:** all tests pass and the program ID resolves on a devnet explorer.
+**Done when:** all tests pass and the program ID resolves on a devnet explorer. Done on 14 December: 13 tests pass, including five more than listed above (pass everything on, the five-handoff cap, refunds that leave stray tokens out, input checks, and 100 slots).
+
+**Found during M1:**
+
+- Devnet refuses new programs that are not SBPF v3 (SIMD-0500). The stock Anchor image cannot build v3, so the build image adds the Solana 4.x tools, and the program moved from the Anchor 1.0.2 crates to 1.2.2.
+- Deploying cost about 0.6 devnet SOL, far less than the 4 to 5 estimated in M0. The deployer holds about 4.9 SOL.
+- The public devnet RPC rate-limits hard. A standard deploy crawled for half an hour, so `pnpm program:upload` now fills the deploy buffer at a pace the RPC accepts. The website will hit the same limit: a private devnet RPC URL in `SOLANA_RPC_URL` is strongly recommended before the demo.
 
 ### M2 · Identity and the claim path
 **Target:** 15 December, 11:00
