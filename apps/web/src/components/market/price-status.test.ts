@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { PriceView } from "../../lib/market/handlers";
 import { describePrice, effectiveMode, type PriceState } from "./price-status";
 import { PRICE_VIEW } from "./test-fixtures";
 
@@ -36,7 +37,7 @@ test("a price left on screen past the freshness limit stops USD entry until it i
 });
 
 test("a price the server calls stale shows the server's message and stops USD entry", () => {
-  const stale = {
+  const stale: PriceView = {
     ...PRICE_VIEW,
     freshness: { ...PRICE_VIEW.freshness, fresh: false, reasons: ["retrieval_too_old"], message: "Server says stale." },
   };
@@ -49,7 +50,7 @@ test("a price the server calls stale shows the server's message and stops USD en
 });
 
 test("a simulated stale price says it is simulated", () => {
-  const simulated = {
+  const simulated: PriceView = {
     ...PRICE_VIEW,
     simulated: true,
     freshness: { ...PRICE_VIEW.freshness, fresh: false, reasons: ["simulated"], message: "Simulated stale price." },

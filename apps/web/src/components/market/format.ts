@@ -4,6 +4,8 @@
  * gift is never shown as worth more than it is.
  */
 
+import { formatTokenAmount } from "../../lib/market/amounts";
+
 const PLAIN_DECIMAL = /^(\d+)(?:\.(\d+))?$/;
 const MISSING = "—";
 /** Significant digits kept when a long USD value is shortened for display. */
@@ -22,6 +24,14 @@ export function groupDigits(text: string): string {
 
 export function formatTokens(text: string, symbol: string): string {
   return `${groupDigits(text)} ${symbol}`;
+}
+
+const WHOLE_UNITS = /^\d+$/;
+
+/** Base units from the server as an exact token amount: 2 units at 5 decimals → 0.00002 DEMO-BONK. */
+export function formatUnits(units: string, decimals: number, symbol: string): string {
+  if (!WHOLE_UNITS.test(units)) return `${MISSING} ${symbol}`;
+  return formatTokens(formatTokenAmount(BigInt(units), decimals), symbol);
 }
 
 /**

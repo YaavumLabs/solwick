@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formatAge, formatTokens, formatUsd, formatUtc, groupDigits } from "./format";
+import { formatAge, formatTokens, formatUnits, formatUsd, formatUtc, groupDigits } from "./format";
+
+test("turns base units into an exact token amount with its symbol", () => {
+  assert.equal(formatUnits("2", 5, "DEMO-BONK"), "0.00002 DEMO-BONK");
+  assert.equal(formatUnits("5347593582900", 5, "DEMO-BONK"), "53,475,935.829 DEMO-BONK");
+  assert.equal(formatUnits("0", 5, "DEMO-BONK"), "0 DEMO-BONK");
+  assert.equal(formatUnits("-1", 5, "DEMO-BONK"), "— DEMO-BONK");
+  assert.equal(formatUnits("1e3", 5, "DEMO-BONK"), "— DEMO-BONK");
+});
 
 test("groups the whole part of an exact amount, leaving the fraction alone", () => {
   assert.equal(groupDigits("10000000"), "10,000,000");

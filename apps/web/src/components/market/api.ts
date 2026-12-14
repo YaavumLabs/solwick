@@ -59,11 +59,12 @@ export async function requestPrice(
 }
 
 export async function requestSizing(input: SizingInput, options: RequestOptions = {}): Promise<ApiResult<SizingView>> {
-  const init: RequestInit = {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: sizingRequestBody(input),
-  };
+  return requestSizingBody(sizingRequestBody(input), options);
+}
+
+/** Posts a body built by `sizingRequestBody`. Lets a caller key its effects on the body text alone. */
+export async function requestSizingBody(body: string, options: RequestOptions = {}): Promise<ApiResult<SizingView>> {
+  const init: RequestInit = { method: "POST", headers: { "content-type": "application/json" }, body };
   return send(SIZING_PATH, init, "sizing", options);
 }
 
