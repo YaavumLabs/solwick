@@ -1,4 +1,5 @@
 import "server-only";
+import { demoControlsEnabled } from "./demo";
 import type { HandlerDeps } from "./handlers";
 import { pricedAssets } from "./registry";
 import { createMarketDataService } from "./service";
@@ -12,6 +13,11 @@ let deps: HandlerDeps | null = null;
 export function marketDeps(): HandlerDeps {
   deps ??= createDeps();
   return deps;
+}
+
+/** Whether MARKET_DEMO_CONTROLS=1 is set, so a page can show the simulated-stale control. */
+export function demoControlsOn(): boolean {
+  return demoControlsEnabled(process.env);
 }
 
 function createDeps(): HandlerDeps {
@@ -28,5 +34,6 @@ function createDeps(): HandlerDeps {
     assets: pricedAssets,
     now: Date.now,
     onError: (error) => console.error("[market] Unexpected error", error),
+    demoControls: demoControlsOn(),
   };
 }

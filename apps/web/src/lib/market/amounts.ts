@@ -12,6 +12,8 @@ import { multiplyDecimal, toPlainString, type Decimal } from "./decimal";
 export const MAX_GUESTS = 100;
 /** Largest amount a token account can hold: the program stores amounts as u64. */
 export const MAX_TOKEN_UNITS = 2n ** 64n - 1n;
+/** Largest USD figure accepted for a budget or a minimum. */
+export const MAX_USD: Decimal = Object.freeze({ units: 1_000_000n, scale: 0 });
 
 const TOKEN_TEXT = /^(\d+)(?:\.(\d+))?$/;
 const MAX_TOKEN_TEXT_LENGTH = 40;

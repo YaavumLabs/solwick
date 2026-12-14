@@ -119,6 +119,67 @@ test("a USD budget worth more base units than a token account can hold is refuse
   assert.equal(result.ok ? null : result.error, "budget_too_large");
 });
 
+test("a shortfall suggests a value for each of the three actions", () => {
+  const preview = expectPreview(previewSizing(tokens(TEN_MILLION_BONK, 100, "1"), FRESH));
+
+  assert.deepEqual(preview.suggestions, {
+    guestCount: 18,
+    budget: { units: "5347593582900", tokens: "53475935.829", usd: "100.01" },
+    minimumUsd: "0.18",
+  });
+});
+
+test("taking any one suggestion clears the warning", () => {
+  const fewerGuests = expectPreview(previewSizing(tokens(TEN_MILLION_BONK, 18, "1"), FRESH));
+  assert.equal(fewerGuests.usd?.meetsMinimum, true);
+  assert.equal(fewerGuests.message, null);
+  assert.equal(fewerGuests.suggestions, null);
+
+  const biggerTokenBudget = expectPreview(previewSizing(tokens(5_347_593_582_900n, 100, "1"), FRESH));
+  assert.equal(biggerTokenBudget.usd?.meetsMinimum, true);
+
+  // $100 is not quite enough: every guest's units round up, so the budget must too.
+  const usd = (amount: string) => ({ ...tokens(0n, 100, "1"), budget: { kind: "usd" as const, amountUsd: d(amount) } });
+  assert.equal(expectPreview(previewSizing(usd("100"), FRESH)).usd?.meetsMinimum, false);
+  assert.equal(expectPreview(previewSizing(usd("100.01"), FRESH)).usd?.meetsMinimum, true);
+
+  const lowerMinimum = expectPreview(previewSizing(tokens(TEN_MILLION_BONK, 100, "0.18"), FRESH));
+  assert.equal(lowerMinimum.usd?.meetsMinimum, true);
+});
+
+test("an action with no workable value gets a null suggestion", () => {
+  // 10,000 DEMO-BONK for 2 guests: each share is under a cent and the budget covers no $1 gift.
+  const none = expectPreview(previewSizing(tokens(1_000_000_000n, 2, "1"), FRESH));
+  assert.deepEqual(none.suggestions, {
+    guestCount: null,
+    budget: { units: "106951871658", tokens: "1069518.71658", usd: "2.01" },
+    minimumUsd: null,
+  });
+
+  // A $1,000,000 minimum for 100 guests needs a USD budget far over the $1,000,000 cap.
+  const huge = expectPreview(previewSizing(tokens(TEN_MILLION_BONK, 100, "1000000"), FRESH));
+  assert.equal(huge.suggestions?.budget?.usd, null);
+  assert.equal(huge.suggestions?.budget?.units, "5347593582887700600");
+
+  // More base units than a token account can hold.
+  const tinyPrice: PriceInput = { ...FRESH, observation: { ...OBSERVATION, priceUsd: d("0.000000000001") } };
+  const input = { ...tokens(10n ** 18n, 100, "1"), decimals: 9 };
+  assert.equal(expectPreview(previewSizing(input, tinyPrice)).suggestions?.budget, null);
+});
+
+test("the preview echoes what it was asked, so the explanation can show the formula", () => {
+  const fromTokens = expectPreview(previewSizing(tokens(TEN_MILLION_BONK, 100, "1"), FRESH));
+  assert.equal(fromTokens.decimals, 5);
+  assert.equal(fromTokens.budgetKind, "tokens");
+  assert.equal(fromTokens.requestedUsd, null);
+
+  const input = { budget: { kind: "usd" as const, amountUsd: d("5") }, guestCount: 4, minimumUsd: null, decimals: 5 };
+  const fromUsd = expectPreview(previewSizing(input, FRESH));
+  assert.equal(fromUsd.budgetKind, "usd");
+  assert.equal(fromUsd.requestedUsd, "5");
+  assert.equal(fromUsd.suggestions, null);
+});
+
 test("the message reads naturally for one gift, for none, and for cents", () => {
   const oneGift = expectPreview(previewSizing(tokens(60_000_000_000n, 3, "1"), FRESH));
   assert.equal(oneGift.message, "At this price, your budget covers up to 1 gift of about $1. You selected 3 people.");

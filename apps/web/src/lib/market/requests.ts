@@ -1,4 +1,4 @@
-import { MAX_GUESTS, parseTokenAmount } from "./amounts";
+import { MAX_GUESTS, MAX_USD, parseTokenAmount } from "./amounts";
 import { compareDecimal, parseDecimal, type Decimal } from "./decimal";
 import { findAsset, isSendable, type PricedAsset, type SendableAsset } from "./registry";
 import type { Budget } from "./sizing";
@@ -8,8 +8,7 @@ import type { Budget } from "./sizing";
  * reviewed registry, before the service or the sizing math sees it.
  */
 
-/** Largest USD figure accepted for a budget or a minimum. */
-export const MAX_USD: Decimal = { units: 1_000_000n, scale: 0 };
+export { MAX_USD };
 /** Dollars and at most two decimal places, no exponent. */
 const USD_TEXT = /^\d{1,7}(?:\.\d{1,2})?$/;
 const MAX_SYMBOL_LENGTH = 32;

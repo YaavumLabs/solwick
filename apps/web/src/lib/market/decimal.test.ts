@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compareDecimal, decimalFromNumber, formatDecimal, multiplyDecimal, parseDecimal, toPlainString } from "./decimal";
+import {
+  compareDecimal,
+  decimalFromNumber,
+  formatDecimal,
+  multiplyDecimal,
+  parseDecimal,
+  roundToScale,
+  toPlainString,
+} from "./decimal";
 import { d } from "./test-support";
 
 test("parses plain decimals exactly", () => {
@@ -51,4 +59,14 @@ test("prints a plain string with no exponent and no trailing zeros", () => {
   assert.equal(toPlainString(d("18.700")), "18.7");
   assert.equal(toPlainString(d("1e+3")), "1000");
   assert.equal(toPlainString(d("0")), "0");
+});
+
+test("rounds up or down to a scale, exactly, never through float arithmetic", () => {
+  assert.equal(toPlainString(roundToScale(d("100.00000000023"), 2, "up")), "100.01");
+  assert.equal(toPlainString(roundToScale(d("0.187"), 2, "down")), "0.18");
+  assert.equal(toPlainString(roundToScale(d("0.004"), 2, "down")), "0");
+  assert.equal(toPlainString(roundToScale(d("0.004"), 2, "up")), "0.01");
+  assert.equal(toPlainString(roundToScale(d("18.7"), 2, "up")), "18.7", "already within the scale: unchanged");
+  assert.equal(toPlainString(roundToScale(d("18.7"), 2, "down")), "18.7");
+  assert.deepEqual(roundToScale(d("5"), 2, "up"), { units: 500n, scale: 2 });
 });

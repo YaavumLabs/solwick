@@ -25,7 +25,9 @@ export type StaleReason =
   | "retrieval_in_future"
   | "source_too_old"
   | "source_in_future"
-  | "source_time_missing";
+  | "source_time_missing"
+  /** Set only by the demo controls (`demo.ts`), never by `assessFreshness`. */
+  | "simulated";
 
 export interface FreshnessDecision {
   readonly fresh: boolean;

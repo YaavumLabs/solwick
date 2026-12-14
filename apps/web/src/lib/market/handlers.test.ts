@@ -23,7 +23,11 @@ interface Seen {
   maxAgeMs: number | undefined;
 }
 
-function deps(result: PriceObservation | PriceUnavailableError, seen: Seen[] = []): HandlerDeps {
+function deps(
+  result: PriceObservation | PriceUnavailableError,
+  seen: Seen[] = [],
+  extra: Partial<HandlerDeps> = {},
+): HandlerDeps {
   const service: MarketDataService = {
     async getObservation(symbol, options) {
       seen.push({ symbol, maxAgeMs: options?.maxAgeMs });
@@ -34,8 +38,10 @@ function deps(result: PriceObservation | PriceUnavailableError, seen: Seen[] = [
       throw new Error("not used by the handlers");
     },
   };
-  return { service, assets: TEST_ASSETS, now: () => NOW };
+  return { service, assets: TEST_ASSETS, now: () => NOW, ...extra };
 }
+
+const DEMO_ON: Partial<HandlerDeps> = { demoControls: true };
 
 const sizingBody = (fields: Record<string, unknown>): string =>
   JSON.stringify({ asset: "DEMO-BONK", budget: { tokens: "10000000" }, guests: 100, minimumUsd: "1", ...fields });
@@ -165,4 +171,82 @@ test("sizing: a share smaller than one base unit is a 422", async () => {
   const result = await handleSizingRequest(sizingBody({ budget: { tokens: "0.00003" }, guests: 4 }), deps(OBSERVATION));
   assert.equal(result.status, 422);
   assert.equal(result.body.success ? null : result.body.error.code, "share_too_small");
+});
+
+test("price: says when it was served and carries no stale message while fresh", async () => {
+  const result = await handlePriceRequest(new URLSearchParams("asset=DEMO-BONK"), deps(OBSERVATION));
+  assert.ok(result.body.success);
+  assert.equal(result.body.data.servedAt, new Date(NOW).toISOString());
+  assert.equal(result.body.data.freshness.message, null);
+  assert.equal(result.body.data.simulated, false);
+});
+
+test("price: a stale price carries the server's message for the screen", async () => {
+  const result = await handlePriceRequest(new URLSearchParams("asset=DEMO-BONK"), deps(STALE_OBSERVATION));
+  assert.ok(result.body.success);
+  assert.match(result.body.data.freshness.message ?? "", /exact token amounts still work/i);
+});
+
+test("price: simulate=stale is ignored unless the server turned demo controls on", async () => {
+  const result = await handlePriceRequest(new URLSearchParams("asset=DEMO-BONK&simulate=stale"), deps(OBSERVATION));
+  assert.ok(result.body.success);
+  assert.equal(result.body.data.freshness.fresh, true);
+  assert.equal(result.body.data.simulated, false);
+});
+
+test("price: with demo controls on, simulate=stale marks the real price stale, labelled as simulated", async () => {
+  const seen: Seen[] = [];
+  const result = await handlePriceRequest(
+    new URLSearchParams("asset=DEMO-BONK&simulate=stale"),
+    deps(OBSERVATION, seen, DEMO_ON),
+  );
+  assert.ok(result.body.success);
+  const { data } = result.body;
+  assert.equal(data.priceUsd, "0.00000187", "the real price is shown, unchanged");
+  assert.equal(data.retrievedAt, new Date(NOW - 5_000).toISOString(), "the real times are shown, unchanged");
+  assert.equal(data.freshness.fresh, false);
+  assert.deepEqual(data.freshness.reasons, ["simulated"]);
+  assert.equal(data.simulated, true);
+  assert.match(data.freshness.message ?? "", /simulated/i);
+  assert.match(data.freshness.message ?? "", /exact token amounts still work/i);
+  // Any cached reading is accepted, so a simulated request never makes the service fetch when one exists.
+  assert.deepEqual(seen, [{ symbol: "DEMO-BONK", maxAgeMs: Number.POSITIVE_INFINITY }]);
+});
+
+test("price: demo controls on, a normal request is still fresh and uses the normal cache age", async () => {
+  const seen: Seen[] = [];
+  const result = await handlePriceRequest(new URLSearchParams("asset=DEMO-BONK"), deps(OBSERVATION, seen, DEMO_ON));
+  assert.ok(result.body.success);
+  assert.equal(result.body.data.freshness.fresh, true);
+  assert.deepEqual(seen, [{ symbol: "DEMO-BONK", maxAgeMs: undefined }]);
+});
+
+test("sizing: simulate is ignored while demo controls are off", async () => {
+  const result = await handleSizingRequest(sizingBody({ simulate: "stale" }), deps(OBSERVATION));
+  assert.ok(result.body.success);
+  assert.equal(result.body.data.preview.priceStatus, "fresh");
+  assert.equal(result.body.data.preview.suggestions?.guestCount, 18);
+});
+
+test("sizing: a simulated stale price still splits exact tokens, with no USD figures or suggestions", async () => {
+  const result = await handleSizingRequest(sizingBody({ simulate: "stale" }), deps(OBSERVATION, [], DEMO_ON));
+  assert.ok(result.body.success);
+  const { preview, price } = result.body.data;
+  assert.equal(preview.priceStatus, "stale");
+  assert.equal(preview.shareTokens, "100000");
+  assert.equal(preview.usd, null);
+  assert.equal(preview.suggestions, null);
+  assert.equal(price?.simulated, true);
+  assert.equal(price?.priceUsd, "0.00000187");
+});
+
+test("sizing: a simulated stale price refuses a USD budget with a message that says it is simulated", async () => {
+  const result = await handleSizingRequest(
+    sizingBody({ budget: { usd: "5" }, simulate: "stale" }),
+    deps(OBSERVATION, [], DEMO_ON),
+  );
+  assert.equal(result.status, 503);
+  assert.ok(!result.body.success);
+  assert.equal(result.body.error.code, "price_stale");
+  assert.match(result.body.error.message, /simulated/i);
 });

@@ -53,6 +53,18 @@ export function formatDecimal(value: Decimal, fractionDigits: number): string {
   return fractionDigits === 0 ? text : `${text.slice(0, -fractionDigits)}.${text.slice(-fractionDigits)}`;
 }
 
+/**
+ * The value rounded to at most `scale` places, up or down. Exact. Used for suggestions that must
+ * still hold after rounding: a budget rounded up still covers its target, a minimum rounded down is still met.
+ */
+export function roundToScale(value: Decimal, scale: number, mode: "up" | "down"): Decimal {
+  if (!Number.isInteger(scale) || scale < 0) throw new RangeError("A scale must be a whole number of places.");
+  if (value.scale <= scale) return { units: value.units * 10n ** BigInt(scale - value.scale), scale };
+  const divisor = 10n ** BigInt(value.scale - scale);
+  const units = mode === "up" ? (value.units + divisor - 1n) / divisor : value.units / divisor;
+  return { units, scale };
+}
+
 /** The exact value as plain text: no exponent and no trailing zeros. */
 export function toPlainString(value: Decimal): string {
   const text = formatDecimal(value, value.scale);
