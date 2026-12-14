@@ -1,0 +1,23 @@
+[toolchain]
+package_manager = "pnpm"
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.localnet]
+meme_drops = "2kfSWENGNzpoo27HvWaX7RGovC4Kb5xGhrXir39PHyzd"
+
+[programs.devnet]
+meme_drops = "2kfSWENGNzpoo27HvWaX7RGovC4Kb5xGhrXir39PHyzd"
+
+# The default cluster stays local so no command reaches devnet by accident.
+# Deploys name the cluster on the command line: anchor deploy --provider.cluster devnet
+[provider]
+cluster = "localnet"
+wallet = "./keys/deployer.json"
+
+[scripts]
+test = "cargo test"
+
+[hooks]

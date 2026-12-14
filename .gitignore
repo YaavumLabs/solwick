@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+
+# Next.js
+.next/
+out/
+next-env.d.ts
+*.tsbuildinfo
+
+# Anchor and Rust
+target/
+.anchor/
+test-ledger/
+
+# Secrets. Keypairs and env files never go in git.
+keys/
+.env
+.env.*
+!.env.example
+*-keypair.json
+
+# Misc
+.DS_Store
+*.log
+.vercel
+
+# Build output and test coverage
+coverage/
+*.pem

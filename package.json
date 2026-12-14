@@ -1,0 +1,30 @@
+{
+  "name": "solwick",
+  "private": true,
+  "packageManager": "pnpm@12.3.4",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "pnpm --filter web dev",
+    "build": "pnpm --filter web build",
+    "lint": "pnpm --filter web lint",
+    "typecheck": "tsc --noEmit -p tsconfig.json && pnpm --filter web exec next typegen && pnpm --filter web exec tsc --noEmit",
+    "anchor": "node scripts/anchor.mjs",
+    "program:build": "node scripts/anchor.mjs build",
+    "program:test": "node scripts/anchor.mjs build-and-test",
+    "keys": "tsx scripts/keys.ts",
+    "airdrop": "tsx scripts/airdrop.ts",
+    "mint:create": "tsx scripts/create-demo-mint.ts",
+    "mint:to": "tsx scripts/mint-demo.ts"
+  },
+  "dependencies": {
+    "@solana/spl-token": "0.4.15",
+    "@solana/web3.js": "^1.99.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "tsx": "^4.23.16",
+    "typescript": "^5"
+  }
+}
