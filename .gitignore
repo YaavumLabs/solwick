@@ -30,3 +30,6 @@ coverage/
 
 # Team-only copies of documents that name private material
 *.private.md
+
+# Built program binary copied out of the Docker volume
+.artifacts/

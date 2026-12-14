@@ -13,12 +13,16 @@
     "anchor": "node scripts/anchor.mjs",
     "program:build": "node scripts/anchor.mjs build",
     "program:test": "node scripts/anchor.mjs build-and-test",
+    "program:deploy": "node scripts/anchor.mjs exec bash scripts/deploy-devnet.sh",
+    "program:upload": "tsx scripts/upload-buffer.ts",
     "keys": "tsx scripts/keys.ts",
     "airdrop": "tsx scripts/airdrop.ts",
     "mint:create": "tsx scripts/create-demo-mint.ts",
-    "mint:to": "tsx scripts/mint-demo.ts"
+    "mint:to": "tsx scripts/mint-demo.ts",
+    "smoke": "tsx scripts/smoke-devnet.ts"
   },
   "dependencies": {
+    "@anchor-lang/core": "1.2.2",
     "@solana/spl-token": "0.4.15",
     "@solana/web3.js": "^1.99.0"
   },
