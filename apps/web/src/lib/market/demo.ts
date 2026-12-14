@@ -7,8 +7,8 @@ import type { FreshnessDecision } from "./freshness";
  * They are off unless the server sets `MARKET_DEMO_CONTROLS=1`. While they are on, a request may add
  * `simulate=stale`, and only that one response marks the price stale, with reason "simulated". The cached
  * reading, its real price and times, and every other visitor's responses are left alone. A simulated
- * request accepts a cached reading of any age, so it never makes the service fetch from CoinGecko when a
- * reading already exists.
+ * request accepts a cached reading of any age, so it never makes an extra fetch from CoinGecko: with a
+ * reading cached it fetches nothing, and with none it fetches once, exactly as a normal request would.
  */
 
 export const DEMO_CONTROLS_ENV = "MARKET_DEMO_CONTROLS";

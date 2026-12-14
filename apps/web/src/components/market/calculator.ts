@@ -109,10 +109,15 @@ export function takeBudget(
     return { fields: { ...fields, usd: budget.usd }, notice: `Budget set to ${formatUsd(budget.usd)}.` };
   }
   const tokensNotice = `Budget set to ${formatTokens(budget.tokens, symbol)}.`;
-  return {
-    fields: { ...fields, mode: "tokens", tokens: budget.tokens },
-    notice: mode === "usd" ? `${tokensNotice} That is over the USD limit, so it is entered in tokens.` : tokensNotice,
-  };
+  if (mode === "usd") {
+    // USD is in use but the suggestion has no USD figure (over the limit): switch to tokens and say so.
+    return {
+      fields: { ...fields, mode: "tokens", tokens: budget.tokens },
+      notice: `${tokensNotice} That is over the USD limit, so it is entered in tokens.`,
+    };
+  }
+  // Tokens are in use. A USD choice that is only paused while the price is not fresh is kept.
+  return { fields: { ...fields, tokens: budget.tokens }, notice: tokensNotice };
 }
 
 function errorOf<T>(checked: Checked<T>): string | null {

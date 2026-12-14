@@ -97,11 +97,10 @@ function Field({ id, label, hint, value, onChange, error, inputMode, prefix, inp
       <p id={hintId} className={HINT}>
         {hint}
       </p>
-      {error ? (
-        <p id={errorId} className={ERROR_TEXT}>
-          {error}
-        </p>
-      ) : null}
+      {/* Always present, so a new error is announced as it appears. */}
+      <p id={errorId} aria-live="polite" className={error ? ERROR_TEXT : "sr-only"}>
+        {error}
+      </p>
     </div>
   );
 }

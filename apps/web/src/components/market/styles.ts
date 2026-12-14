@@ -16,7 +16,8 @@ export const BUTTON = [
 ].join(" ");
 
 export const INPUT = [
-  "min-h-11 w-full rounded-xl border border-foreground/25 bg-background px-3 font-mono text-base",
+  // A /50 border keeps the field's edge at 3:1 or more against the page in both themes (WCAG 1.4.11).
+  "min-h-11 w-full rounded-xl border border-foreground/50 bg-background px-3 font-mono text-base",
   "aria-[invalid=true]:border-2 aria-[invalid=true]:border-red-700 dark:aria-[invalid=true]:border-red-400",
   FOCUS_RING,
 ].join(" ");

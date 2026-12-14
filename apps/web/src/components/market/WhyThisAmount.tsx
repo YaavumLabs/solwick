@@ -22,7 +22,7 @@ export interface WhyThisAmountProps {
 export function WhyThisAmount({ symbol, referenceName, price, preview }: WhyThisAmountProps) {
   return (
     <details className={CARD}>
-      <summary className={`cursor-pointer rounded-md text-base font-semibold ${FOCUS_RING}`}>
+      <summary className={`min-h-11 cursor-pointer rounded-md py-2.5 text-base font-semibold ${FOCUS_RING}`}>
         Why this amount?
       </summary>
       <div className="mt-4 flex flex-col gap-4 text-sm">
@@ -75,7 +75,7 @@ function Formula({ preview, symbol }: { readonly preview: SizingPreview; readonl
   const lines = sizingFormula(preview, symbol);
   return (
     <div className="flex flex-col gap-2">
-      <h3 className="font-semibold">The formula, with these numbers</h3>
+      <h2 className="text-sm font-semibold">The formula, with these numbers</h2>
       <ol className="flex flex-col gap-2">
         {lines.map((line) => (
           <li key={line.label} className="rounded-xl bg-foreground/5 p-3">

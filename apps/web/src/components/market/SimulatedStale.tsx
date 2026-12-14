@@ -10,7 +10,7 @@ export interface SimulatedStaleControlProps {
 }
 
 /**
- * Demo-only switch that asks the server to treat its cached price as stale. Render it only when the server
+ * Demo-only checkbox that asks the server to treat its cached price as stale. Render it only when the server
  * reports demo controls are on (MARKET_DEMO_CONTROLS=1); the server ignores the request otherwise.
  */
 export function SimulatedStaleControl({ checked, onChange }: SimulatedStaleControlProps) {
@@ -22,18 +22,18 @@ export function SimulatedStaleControl({ checked, onChange }: SimulatedStaleContr
         <input
           id={id}
           type="checkbox"
-          role="switch"
           checked={checked}
           onChange={(event) => onChange(event.target.checked)}
           aria-describedby={`${id}-hint`}
-          className={`mt-0.5 size-5 shrink-0 accent-foreground ${FOCUS_RING}`}
+          className={`size-6 shrink-0 accent-foreground ${FOCUS_RING}`}
         />
         <div className="flex flex-col gap-1">
           <label htmlFor={id} className="text-sm font-medium">
             Simulate a stale price
           </label>
           <p id={`${id}-hint`} className={HINT}>
-            Shows how the page behaves when the price is too old. Nothing is fetched and real prices are unchanged.
+            Shows how the page behaves when the price is too old. It never makes an extra price fetch, and real
+            prices are unchanged.
           </p>
         </div>
       </div>

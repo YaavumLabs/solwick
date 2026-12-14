@@ -104,14 +104,13 @@ export function AmountEntry(props: AmountEntryProps) {
             {equivalent}
           </p>
         ) : null}
-        {error ? (
-          <p id={errorId} className={ERROR_TEXT}>
-            {error}
-          </p>
-        ) : null}
+        {/* Always present, so a new error is announced as it appears. */}
+        <p id={errorId} aria-live="polite" className={error ? ERROR_TEXT : "sr-only"}>
+          {error}
+        </p>
       </div>
 
-      <PriceTicker referenceName={referenceName} price={price} />
+      <PriceTicker symbol={symbol} referenceName={referenceName} price={price} />
     </fieldset>
   );
 }
@@ -129,7 +128,7 @@ function ModeOption(props: {
   return (
     <label
       className={[
-        "inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-full border border-foreground/25 px-4 text-sm",
+        "inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-full border border-foreground/50 px-4 text-sm",
         "has-[:checked]:border-foreground has-[:checked]:bg-foreground has-[:checked]:font-semibold has-[:checked]:text-background",
         "has-[:disabled]:cursor-not-allowed has-[:disabled]:border-dashed has-[:disabled]:opacity-60",
         "has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-foreground",
@@ -152,9 +151,20 @@ function ModeOption(props: {
   );
 }
 
-/** The price, its status and age, and a Refresh button. Price and status changes are announced politely. */
-export function PriceTicker({ referenceName, price }: { readonly referenceName: string; readonly price: MarketPrice }) {
-  const { state, description, refreshing, refresh } = price;
+export interface PriceTickerProps {
+  /** The token being sent, named when USD entry is off. */
+  readonly symbol: string;
+  readonly referenceName: string;
+  readonly price: MarketPrice;
+}
+
+/**
+ * The price, its status and age, and a Refresh button. Price and status changes are announced politely; the
+ * age is left out of the announcement, so the clock ticking does not repeat it. A finished Refresh is
+ * announced on its own, even when the price did not change.
+ */
+export function PriceTicker({ symbol, referenceName, price }: PriceTickerProps) {
+  const { state, description, refreshing, refreshedAtMs, refresh } = price;
   const priceText = state.kind === "loaded" ? formatUsd(state.price.priceUsd, { exact: true }) : "—";
   const age =
     state.kind !== "loaded"
@@ -162,10 +172,12 @@ export function PriceTicker({ referenceName, price }: { readonly referenceName: 
       : description.sourceAgeMs === null
         ? "CoinGecko sent no time"
         : `updated ${formatAge(description.sourceAgeMs)}`;
+  const usdOff = state.kind === "loaded" && !description.usdAllowed ? ` USD entry is off, so the budget is in ${symbol}.` : "";
   const announcement =
     state.kind === "loaded"
-      ? `${referenceName} price ${priceText}, ${description.label.toLowerCase()}.`
+      ? `${referenceName} price ${priceText}, ${description.label.toLowerCase()}.${usdOff}`
       : `${description.label}.`;
+  const refreshNote = refreshedAtMs === null ? "" : `Price refreshed at ${new Date(refreshedAtMs).toLocaleTimeString()}.`;
 
   return (
     <div className="flex flex-col gap-2 border-t border-foreground/10 pt-3">
@@ -191,6 +203,9 @@ export function PriceTicker({ referenceName, price }: { readonly referenceName: 
       </div>
       <p role="status" aria-live="polite" className="sr-only">
         {announcement}
+      </p>
+      <p role="status" aria-live="polite" className="sr-only">
+        {refreshNote}
       </p>
     </div>
   );

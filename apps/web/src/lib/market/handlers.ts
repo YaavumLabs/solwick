@@ -178,7 +178,10 @@ export function toJsonResponse<T>(result: HandlerResult<T>): Response {
   return Response.json(result.body, { status: result.status, headers: { "cache-control": "no-store" } });
 }
 
-/** A simulated request accepts any cached reading, so simulating never makes the service fetch. */
+/**
+ * A simulated request accepts a cached reading of any age, so simulating never makes an extra fetch. With an
+ * empty cache it fetches once, like any other request.
+ */
 function observationOptions(simulation: Simulation | null): { maxAgeMs: number } | undefined {
   return simulation === null ? undefined : { maxAgeMs: Number.POSITIVE_INFINITY };
 }

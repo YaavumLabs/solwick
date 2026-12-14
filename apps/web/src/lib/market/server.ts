@@ -12,7 +12,8 @@ let deps: HandlerDeps | null = null;
 
 export function marketDeps(): HandlerDeps {
   deps ??= createDeps();
-  return deps;
+  // Read the demo flag on every request, as the /size page does, so the page and the API always agree.
+  return { ...deps, demoControls: demoControlsOn() };
 }
 
 /** Whether MARKET_DEMO_CONTROLS=1 is set, so a page can show the simulated-stale control. */

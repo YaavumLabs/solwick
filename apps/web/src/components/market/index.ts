@@ -3,7 +3,7 @@
  * through callbacks; amounts are worked out by the server's market API, never in the browser.
  */
 
-export { AmountEntry, PriceTicker, type AmountEntryProps } from "./AmountEntry";
+export { AmountEntry, PriceTicker, type AmountEntryProps, type PriceTickerProps } from "./AmountEntry";
 export { CoinGeckoAttribution } from "./CoinGeckoAttribution";
 export { GroupSizingFields, type GroupSizingFieldsProps } from "./GroupSizingFields";
 export { GroupSizingPreview, type BudgetSuggestion, type GroupSizingPreviewProps } from "./GroupSizingPreview";

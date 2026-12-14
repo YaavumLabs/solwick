@@ -11,7 +11,12 @@ import type { AmountMode } from "./api";
 export type PriceState =
   | { readonly kind: "loading" }
   | { readonly kind: "failed"; readonly code: string; readonly message: string }
-  | { readonly kind: "loaded"; readonly price: PriceView; readonly receivedAtMs: number };
+  | {
+      readonly kind: "loaded";
+      readonly price: PriceView;
+      /** When this browser asked for the price. Ages count from here, so network delay makes a price look older, never younger. */
+      readonly requestedAtMs: number;
+    };
 
 export type PriceStatus = "loading" | "fresh" | "stale" | "expired" | "unavailable" | "error";
 
@@ -30,6 +35,12 @@ export interface PriceDescription {
 
 const EXPIRED_MESSAGE =
   "This price is older than the freshness limit. Refresh it to use USD entry and recommendations. Exact token amounts still work.";
+const UNREADABLE_MESSAGE =
+  "The time on this price could not be read. Refresh it to use USD entry and recommendations. Exact token amounts still work.";
+
+function finiteOrNull(value: number): number | null {
+  return Number.isFinite(value) ? value : null;
+}
 
 export function describePrice(state: PriceState, nowMs: number): PriceDescription {
   if (state.kind === "loading") return blank("loading", "Loading price", null);
@@ -39,16 +50,21 @@ export function describePrice(state: PriceState, nowMs: number): PriceDescriptio
       : blank("error", "Price error", state.message);
   }
 
-  const { price, receivedAtMs } = state;
+  const { price, requestedAtMs } = state;
   const servedMs = Date.parse(price.servedAt);
-  const elapsedMs = Math.max(0, nowMs - receivedAtMs);
-  const retrievalAgeMs = servedMs - Date.parse(price.retrievedAt) + elapsedMs;
-  const sourceAgeMs = price.sourceTime === null ? null : servedMs - Date.parse(price.sourceTime) + elapsedMs;
+  const elapsedMs = Math.max(0, nowMs - requestedAtMs);
+  const retrievalAgeMs = finiteOrNull(servedMs - Date.parse(price.retrievedAt) + elapsedMs);
+  const sourceAgeMs =
+    price.sourceTime === null ? null : finiteOrNull(servedMs - Date.parse(price.sourceTime) + elapsedMs);
   const ages = { sourceAgeMs, retrievalAgeMs, simulated: price.simulated };
 
   if (!price.freshness.fresh) {
     const label = price.simulated ? "Stale (simulated)" : "Stale";
     return { status: "stale", label, usdAllowed: false, message: price.freshness.message, ...ages };
+  }
+  // A time that cannot be read gives no age, so the price cannot be shown to be fresh.
+  if (retrievalAgeMs === null || (price.sourceTime !== null && sourceAgeMs === null)) {
+    return { status: "expired", label: "Refresh needed", usdAllowed: false, message: UNREADABLE_MESSAGE, ...ages };
   }
   const tooOld =
     retrievalAgeMs > price.freshness.maxRetrievalAgeSeconds * 1000 ||

@@ -9,6 +9,7 @@ import { GroupSizingPreview } from "./GroupSizingPreview";
 import { describePrice, type PriceState } from "./price-status";
 import { SimulatedBanner, SimulatedStaleControl } from "./SimulatedStale";
 import { PRICE_VIEW, SIZING_VIEW } from "./test-fixtures";
+import type { SizingState } from "./hook-state";
 import type { MarketPrice } from "./use-market-price";
 import { WhyThisAmount } from "./WhyThisAmount";
 
@@ -17,7 +18,7 @@ import { WhyThisAmount } from "./WhyThisAmount";
  * behaviour behind them is tested in the pure modules; these pin the markup.
  */
 
-const RECEIVED_AT = 1_000_000;
+const REQUESTED_AT = 1_000_000;
 const noop = (): void => {};
 const html = (element: ReactElement): string => renderToStaticMarkup(element);
 /** The whole `<input>` tag for a radio value, whatever order React writes its attributes in. */
@@ -25,8 +26,9 @@ const radio = (markup: string, value: string): string =>
   new RegExp(`<input type="radio"[^>]*value="${value}"[^>]*>`).exec(markup)?.[0] ?? "";
 
 function marketPrice(price: PriceView): MarketPrice {
-  const state: PriceState = { kind: "loaded", price, receivedAtMs: RECEIVED_AT };
-  return { state, description: describePrice(state, RECEIVED_AT), refreshing: false, refresh: noop };
+  const state: PriceState = { kind: "loaded", price, requestedAtMs: REQUESTED_AT };
+  const description = describePrice(state, REQUESTED_AT);
+  return { state, description, refreshing: false, refreshedAtMs: null, refresh: noop };
 }
 
 const SIMULATED_PRICE: PriceView = {
@@ -51,11 +53,11 @@ function amountEntry(price: PriceView): string {
   );
 }
 
-function preview(view: SizingView): string {
+function preview(view: SizingView, sizing: SizingState = { kind: "ready", view }): string {
   return html(
     createElement(GroupSizingPreview, {
       symbol: "DEMO-BONK",
-      sizing: { kind: "ready", view },
+      sizing,
       budgetMode: "tokens",
       onChangeGuestList: noop,
       onIncreaseBudget: noop,
@@ -92,6 +94,12 @@ test("with a stale price, USD entry is off and says why, while exact tokens stay
   assert.match(markup, /Simulated stale price\./);
   assert.match(markup, />Stale \(simulated\)</);
   assert.match(markup, /\(off\)/);
+  assert.match(markup, /stale \(simulated\)\. USD entry is off, so the budget is in DEMO-BONK\.</);
+});
+
+test("an amount error sits in a live region that is always present, so it is announced as it appears", () => {
+  const markup = amountEntry(PRICE_VIEW);
+  assert.match(markup, /<p id="[^"]+-error" aria-live="polite" class="sr-only"><\/p>/);
 });
 
 test("the brief's example shows the 18-gift message and three actions with their suggestions", () => {
@@ -104,7 +112,18 @@ test("the brief's example shows the 18-gift message and three actions with their
   assert.match(markup, /Suggested: 53,475,935\.829 DEMO-BONK/);
   assert.match(markup, /Suggested: \$0\.18/);
   assert.match(markup, /100,000 DEMO-BONK/);
-  assert.match(markup, /role="status" aria-live="polite"[^>]*>Each guest gets 100,000 DEMO-BONK, worth \$0\.187\./);
+  assert.match(markup, /role="status" aria-live="polite"[^>]*>Each guest gets 100,000 DEMO-BONK\. At this price/);
+});
+
+test("while a newer preview loads, the old suggestions stay readable but cannot be taken", () => {
+  const markup = preview(SIZING_VIEW, { kind: "loading", previous: SIZING_VIEW });
+  assert.match(markup, />Updating…</);
+  assert.match(markup, /aria-busy="true"/);
+  for (const label of ["Change guest list", "Increase budget", "Change my minimum"]) {
+    assert.match(markup, new RegExp(`<button type="button" aria-disabled="true" aria-describedby="[^"]+"[^>]*>${label}<`));
+  }
+  assert.doesNotMatch(markup, / disabled=""/, "still focusable, so the reason can be read");
+  assert.doesNotMatch(markup, /aria-busy="true"[^>]*role="status"/);
 });
 
 test("a preview that meets the minimum shows a check and no actions", () => {
@@ -158,7 +177,7 @@ test("Why this amount? names the reference, source, times, limits and formula", 
 test("demo controls are a labelled switch, and the banner says the state is simulated", () => {
   const control = html(createElement(SimulatedStaleControl, { checked: false, onChange: noop }));
   assert.match(control, /<legend[^>]*>Demo controls<\/legend>/);
-  assert.match(control, /type="checkbox" role="switch"/);
+  assert.match(control, /type="checkbox"/);
   assert.match(control, /<label for="[^"]+"[^>]*>Simulate a stale price<\/label>/);
 
   const banner = html(createElement(SimulatedBanner));

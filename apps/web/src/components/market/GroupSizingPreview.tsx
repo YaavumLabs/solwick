@@ -7,7 +7,7 @@ import type { AmountMode } from "./api";
 import { formatTokens, formatUnits, formatUsd } from "./format";
 import { CheckIcon, WarningIcon } from "./icons";
 import { BUTTON, CARD, HINT, NOTICE } from "./styles";
-import { shownView, type SizingState } from "./use-sizing-preview";
+import { shownView, type SizingState } from "./hook-state";
 
 export interface BudgetSuggestion {
   readonly tokens: string;
@@ -40,25 +40,24 @@ export function GroupSizingPreview(props: GroupSizingPreviewProps) {
   const loading = sizing.kind === "loading";
 
   return (
-    <section aria-labelledby={headingId} aria-busy={loading || undefined} className={`${CARD} flex flex-col gap-4`}>
+    <section aria-labelledby={headingId} className={`${CARD} flex flex-col gap-4`}>
       <h2 id={headingId} className="text-base font-semibold">
         Each guest&rsquo;s share
       </h2>
-      {sizing.kind === "idle" ? (
-        <p className={HINT}>Enter a budget and a guest count to see each share.</p>
-      ) : null}
-      {sizing.kind === "failed" ? (
-        <p className={NOTICE}>
-          <WarningIcon />
-          <span>{sizing.message}</span>
-        </p>
-      ) : null}
-      {loading && view === null ? <p className={HINT}>Working out each share…</p> : null}
-      {view !== null ? (
-        <div className={loading ? "opacity-70 motion-safe:transition-opacity" : undefined}>
-          <PreviewBody {...props} view={view} />
-        </div>
-      ) : null}
+      <div aria-busy={loading || undefined} className="flex flex-col gap-4">
+        {sizing.kind === "idle" ? (
+          <p className={HINT}>Enter a budget and a guest count to see each share.</p>
+        ) : null}
+        {sizing.kind === "failed" ? (
+          <p className={NOTICE}>
+            <WarningIcon />
+            <span>{sizing.message}</span>
+          </p>
+        ) : null}
+        {loading ? <p className={HINT}>{view === null ? "Working out each share…" : "Updating…"}</p> : null}
+        {view !== null ? <PreviewBody {...props} view={view} updating={loading} /> : null}
+      </div>
+      {/* Outside the busy region, so screen readers do not hold it back. */}
       <p role="status" aria-live="polite" className="sr-only">
         {announcement(sizing, view, symbol)}
       </p>
@@ -66,7 +65,13 @@ export function GroupSizingPreview(props: GroupSizingPreviewProps) {
   );
 }
 
-function PreviewBody(props: GroupSizingPreviewProps & { readonly view: SizingView }) {
+interface PreviewBodyProps extends GroupSizingPreviewProps {
+  readonly view: SizingView;
+  /** True while a newer preview loads: the suggestions on screen may no longer fit the inputs. */
+  readonly updating: boolean;
+}
+
+function PreviewBody(props: PreviewBodyProps) {
   const { symbol, view } = props;
   const { preview } = view;
   const usd = preview.usd;
@@ -123,13 +128,15 @@ function PreviewBody(props: GroupSizingPreviewProps & { readonly view: SizingVie
   );
 }
 
-interface ShortfallProps extends GroupSizingPreviewProps {
+interface ShortfallProps extends PreviewBodyProps {
   readonly message: string;
   readonly suggestions: SizingSuggestions;
 }
 
-function Shortfall({ symbol, budgetMode, message, suggestions, ...handlers }: ShortfallProps) {
+function Shortfall({ symbol, budgetMode, message, suggestions, updating, ...handlers }: ShortfallProps) {
   const { guestCount, budget, minimumUsd } = suggestions;
+  /** No suggestion is taken from a preview that is being replaced. */
+  const offer = (take: () => void): (() => void) | null => (updating ? null : take);
   return (
     <div className={`${NOTICE} flex-col gap-3`}>
       <p className="flex items-center gap-2 font-semibold">
@@ -145,17 +152,19 @@ function Shortfall({ symbol, budgetMode, message, suggestions, ...handlers }: Sh
               ? "The budget does not cover one gift at this minimum."
               : `Suggested: ${guestCount} ${guestCount === 1 ? "guest" : "guests"}`
           }
-          onClick={guestCount === null ? null : () => handlers.onChangeGuestList(guestCount)}
+          onClick={guestCount === null ? null : offer(() => handlers.onChangeGuestList(guestCount))}
         />
         <Action
           label="Increase budget"
           suggestion={budgetSuggestionText(budget, budgetMode, symbol)}
-          onClick={budget === null ? null : () => handlers.onIncreaseBudget({ tokens: budget.tokens, usd: budget.usd })}
+          onClick={
+            budget === null ? null : offer(() => handlers.onIncreaseBudget({ tokens: budget.tokens, usd: budget.usd }))
+          }
         />
         <Action
           label="Change my minimum"
           suggestion={minimumUsd === null ? "Each share is worth less than one cent." : `Suggested: ${formatUsd(minimumUsd)}`}
-          onClick={minimumUsd === null ? null : () => handlers.onChangeMinimum(minimumUsd)}
+          onClick={minimumUsd === null ? null : offer(() => handlers.onChangeMinimum(minimumUsd))}
         />
       </div>
     </div>
@@ -165,6 +174,7 @@ function Shortfall({ symbol, budgetMode, message, suggestions, ...handlers }: Sh
 interface ActionProps {
   readonly label: string;
   readonly suggestion: string;
+  /** Null while the action is unavailable. The button stays focusable, so its reason can still be read. */
   readonly onClick: (() => void) | null;
 }
 
@@ -175,7 +185,7 @@ function Action({ label, suggestion, onClick }: ActionProps) {
       <button
         type="button"
         onClick={onClick ?? undefined}
-        disabled={onClick === null}
+        aria-disabled={onClick === null || undefined}
         aria-describedby={suggestionId}
         className={`${BUTTON} bg-background`}
       >
@@ -195,12 +205,14 @@ function budgetSuggestionText(budget: SizingSuggestions["budget"], mode: AmountM
   return `Suggested: ${formatTokens(budget.tokens, symbol)}`;
 }
 
-/** One message for screen readers. It holds still while the next preview loads, so nothing repeats. */
+/**
+ * One message for screen readers. It holds still while the next preview loads, and leaves out the USD worth,
+ * which the price announcement already covers, so a price change is not announced twice.
+ */
 function announcement(sizing: SizingState, view: SizingView | null, symbol: string): string {
   if (sizing.kind === "failed") return sizing.message;
   if (view === null) return "";
   const { preview } = view;
-  const worth = preview.usd ? `, worth ${formatUsd(preview.usd.perGuestUsd)}` : "";
   const outcome = preview.message ?? (preview.usd?.meetsMinimum === true ? "Every share meets your minimum." : "");
-  return `Each guest gets ${formatTokens(preview.shareTokens, symbol)}${worth}. ${outcome}`.trim();
+  return `Each guest gets ${formatTokens(preview.shareTokens, symbol)}. ${outcome}`.trim();
 }
