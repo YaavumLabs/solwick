@@ -1,0 +1,20 @@
+{
+  "cluster": "devnet",
+  "rpcUrl": "https://api.devnet.solana.com",
+  "programId": "2kfSWENGNzpoo27HvWaX7RGovC4Kb5xGhrXir39PHyzd",
+  "tokens": {
+    "DEMO-BONK": {
+      "name": "Demo BONK",
+      "mint": "CTZ3NABq38pWkjMBLE5N7jaMqfBy5AfKVjapXLGv1FQA",
+      "decimals": 5,
+      "tokenProgram": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+      "isTestToken": true,
+      "referenceMarket": {
+        "note": "Price reference only. The devnet token has no market value and is never sent to a mainnet exchange.",
+        "network": "solana",
+        "mainnetMint": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+        "coingeckoId": "bonk"
+      }
+    }
+  }
+}
