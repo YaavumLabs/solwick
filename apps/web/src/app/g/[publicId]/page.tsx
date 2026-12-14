@@ -1,0 +1,124 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { Suspense, type ReactNode } from "react";
+import { ClaimPanel } from "@/components/claim-panel";
+import { DevnetLabel, MemeCard } from "@/components/meme-card";
+import { SignInButton, SignOutButton } from "@/components/sign-in-status";
+import { explorerAddressUrl, explorerTxUrl } from "@/lib/config";
+import { getGiftView, type GiftView } from "@/lib/drops/view";
+import { getDatabase } from "@/lib/server/deps";
+import { settlePendingTransactions } from "@/lib/server/settle";
+import { currentViewer } from "@/lib/server/viewer";
+import type { Viewer } from "@/lib/auth/session";
+
+export const metadata: Metadata = {
+  title: "A meme gift · Meme Drops",
+  description: "Someone sent you a meme with a few devnet test tokens.",
+  robots: { index: false },
+};
+
+/**
+ * The gift page. Anyone with the link can read it without a wallet. It only reads the database, so
+ * opening it, refreshing it or sharing it never prepares or uses up a claim.
+ */
+export default function GiftPage({ params }: PageProps<"/g/[publicId]">) {
+  return (
+    <main className="mx-auto flex w-full max-w-md flex-1 flex-col gap-6 px-5 py-10">
+      <DevnetLabel />
+      <Suspense fallback={<div className="aspect-square w-full animate-pulse rounded-3xl bg-foreground/10" aria-label="Loading the gift" />}>
+        <Gift params={params} />
+      </Suspense>
+    </main>
+  );
+}
+
+async function Gift({ params }: { params: Promise<{ publicId: string }> }) {
+  const { publicId } = await params;
+  const viewer = await currentViewer();
+  // Records a funding or claim that confirmed after its sender left. It reads the chain, never sends.
+  await settlePendingTransactions(publicId);
+  const gift = await getGiftView(getDatabase(), publicId, viewer, new Date());
+  if (!gift) notFound();
+
+  return (
+    <>
+      <MemeCard templateId={gift.templateId} caption={gift.caption} altText={gift.altText} />
+      <header className="flex flex-col gap-1">
+        <p className="text-sm text-foreground/70">From @{gift.senderLogin}</p>
+        <h1 className="text-3xl font-semibold tracking-tight">
+          {gift.amount.display} {gift.amount.symbol}
+        </h1>
+        {gift.amount.isTestToken ? <p className="text-sm text-foreground/60">A devnet test token with no market value.</p> : null}
+      </header>
+      <GiftState gift={gift} viewer={viewer} />
+      <p className="text-xs text-foreground/60">
+        <a href={explorerAddressUrl(gift.dropAddress)} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">
+          See this gift on the Solana explorer
+        </a>
+      </p>
+    </>
+  );
+}
+
+function GiftState({ gift, viewer }: { gift: GiftView; viewer: Viewer | null }) {
+  const returnTo = `/g/${gift.publicId}`;
+  if (gift.status === "funding") return <Notice title="Not ready yet">This gift has not been funded yet. Check back soon.</Notice>;
+
+  if (gift.status === "claimed") {
+    return (
+      <Notice title={gift.viewer === "recipient" ? "You kept it" : "Already claimed"}>
+        {gift.viewer === "recipient" ? "The tokens are in your wallet." : "This gift has already been claimed."}{" "}
+        {gift.claimSignature ? (
+          <a href={explorerTxUrl(gift.claimSignature)} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">
+            View the claim
+          </a>
+        ) : null}
+      </Notice>
+    );
+  }
+
+  if (gift.status === "expired") {
+    return <Notice title="Expired">This gift expired on {new Date(gift.expiresAt).toUTCString()} and can no longer be claimed.</Notice>;
+  }
+
+  if (gift.viewer === "anonymous") {
+    return (
+      <Notice title="Is this for you?">
+        <span className="mb-3 block">Sign in with the GitHub account it was sent to. You will need a Solana wallet to receive it.</span>
+        <SignInButton returnTo={returnTo} label="Sign in with GitHub to claim" />
+      </Notice>
+    );
+  }
+
+  if (gift.viewer === "sender") {
+    return (
+      <Notice title={`Waiting for @${gift.recipientLogin}`}>
+        <span className="mb-2 block">Your gift is funded. Only @{gift.recipientLogin} can claim it.</span>
+        <Link href={`/drops/${gift.publicId}`} className="underline underline-offset-4">
+          Share the link again
+        </Link>
+      </Notice>
+    );
+  }
+
+  if (gift.viewer === "other") {
+    return (
+      <Notice title="This gift belongs to a different account">
+        <span className="mb-3 block">You are signed in as @{viewer?.login}. If the gift is yours, sign out and sign in with the GitHub account it was sent to.</span>
+        <SignOutButton label="Sign out and switch account" />
+      </Notice>
+    );
+  }
+
+  return <ClaimPanel publicId={gift.publicId} amountDisplay={gift.amount.display} symbol={gift.amount.symbol} />;
+}
+
+function Notice({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="flex flex-col gap-2 rounded-3xl border border-foreground/10 p-5">
+      <h2 className="text-lg font-semibold">{title}</h2>
+      <div className="text-sm text-foreground/80">{children}</div>
+    </section>
+  );
+}

@@ -9,6 +9,7 @@
     "dev": "pnpm --filter web dev",
     "build": "pnpm --filter web build",
     "lint": "pnpm --filter web lint",
+    "test": "pnpm --filter web test",
     "typecheck": "tsc --noEmit -p tsconfig.json && pnpm --filter web exec next typegen && pnpm --filter web exec tsc --noEmit",
     "anchor": "node scripts/anchor.mjs",
     "program:build": "node scripts/anchor.mjs build",

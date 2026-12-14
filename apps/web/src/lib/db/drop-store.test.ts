@@ -1,0 +1,173 @@
+import assert from "node:assert/strict";
+import { after, before, beforeEach, describe, it } from "node:test";
+import { createTestDatabase, type TestDatabase } from "../../test-support/pglite";
+import { upsertVerifiedIdentity } from "./auth-store";
+import {
+  findDropByPublicId,
+  findOperation,
+  findOperationByKey,
+  insertDrop,
+  insertOperation,
+  markDropFunded,
+  markOperationConfirmed,
+  markOperationFailed,
+  markOperationSubmitted,
+  markSlotClaimed,
+  reserveCosign,
+  upsertAsset,
+  type NewDrop,
+  type NewOperation,
+} from "./drop-store";
+
+const now = new Date("2026-12-15T05:00:00Z");
+
+let db: TestDatabase;
+before(async () => {
+  db = await createTestDatabase();
+});
+after(async () => {
+  await db.close();
+});
+
+let senderId: string;
+let recipientId: string;
+let assetId: string;
+
+beforeEach(async () => {
+  await db.reset();
+  senderId = (await upsertVerifiedIdentity(db, { provider: "github", providerUserId: "100", login: "sender", avatarUrl: null }, now)).id;
+  recipientId = (await upsertVerifiedIdentity(db, { provider: "github", providerUserId: "200", login: "friend", avatarUrl: null }, now)).id;
+  assetId = await upsertAsset(db, {
+    network: "devnet",
+    mint: "CTZ3NABq38pWkjMBLE5N7jaMqfBy5AfKVjapXLGv1FQA",
+    tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    decimals: 5,
+    symbol: "DEMO-BONK",
+    name: "Demo BONK",
+    isTestToken: true,
+    marketId: "bonk",
+    referenceMint: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+  });
+});
+
+function newDrop(overrides: Partial<NewDrop> = {}): NewDrop {
+  return {
+    publicId: "p".repeat(32),
+    dropIdHex: "0".repeat(32),
+    programId: "2kfSWENGNzpoo27HvWaX7RGovC4Kb5xGhrXir39PHyzd",
+    dropAddress: "Drop1111111111111111111111111111111111111111",
+    vaultAddress: "Vau1t111111111111111111111111111111111111111",
+    assetId,
+    senderIdentityId: senderId,
+    funderWallet: "Wa11et11111111111111111111111111111111111111",
+    approver: "Appr0ver11111111111111111111111111111111111",
+    shareUnits: 18_446_744_073_709_551_615n,
+    slotCount: 1,
+    rosterCommitmentHex: "c".repeat(64),
+    expiresAt: new Date("2026-12-22T05:00:00Z"),
+    caption: "Me waiting for the build to pass",
+    templateId: "sleepy-keyboard",
+    altText: "A cat asleep on a keyboard",
+    slot: { provider: "github", providerUserId: "200", recipientLogin: "friend", saltHex: "a".repeat(64) },
+    ...overrides,
+  };
+}
+
+function newOperation(dropId: string, overrides: Partial<NewOperation> = {}): NewOperation {
+  return {
+    id: "o".repeat(32),
+    idempotencyKey: "k".repeat(32),
+    kind: "fund",
+    identityId: senderId,
+    dropId,
+    slotIndex: null,
+    wallet: "Wa11et11111111111111111111111111111111111111",
+    requestDigest: "d".repeat(64),
+    messageBase64: "bWVzc2FnZQ==",
+    blockhash: "Bh11111111111111111111111111111111111111111",
+    lastValidBlockHeight: 1_000,
+    ...overrides,
+  };
+}
+
+describe("drops", () => {
+  it("stores a gift with its slot and reads back exact u64 units", async () => {
+    await insertDrop(db, newDrop(), now);
+    const drop = await findDropByPublicId(db, "p".repeat(32));
+    assert.ok(drop);
+    assert.equal(drop.state, "funding");
+    assert.equal(drop.shareUnits, 18_446_744_073_709_551_615n);
+    assert.equal(drop.fundedUnits, 18_446_744_073_709_551_615n);
+    assert.equal(drop.senderLogin, "sender");
+    assert.equal(drop.asset.decimals, 5);
+    assert.equal(drop.asset.symbol, "DEMO-BONK");
+    assert.equal(drop.slot.status, "reserved");
+    assert.equal(drop.slot.providerUserId, "200");
+    assert.equal(drop.expiresAt.toISOString(), "2026-12-22T05:00:00.000Z");
+    assert.equal(await findDropByPublicId(db, "q".repeat(32)), null);
+  });
+
+  it("refuses a duplicate public id", async () => {
+    await insertDrop(db, newDrop(), now);
+    await assert.rejects(insertDrop(db, newDrop({ dropIdHex: "1".repeat(32), dropAddress: "Other111111111111111111111111111111111111111" }), now));
+  });
+
+  it("marks a gift funded once", async () => {
+    const id = await insertDrop(db, newDrop(), now);
+    assert.equal(await markDropFunded(db, id, "sig-fund", now), true);
+    assert.equal(await markDropFunded(db, id, "sig-again", now), false);
+    const drop = await findDropByPublicId(db, "p".repeat(32));
+    assert.equal(drop?.state, "funded");
+    assert.equal(drop?.fundingSignature, "sig-fund");
+  });
+
+  it("marks a slot claimed once, and never with a signature already used", async () => {
+    const id = await insertDrop(db, newDrop(), now);
+    await markDropFunded(db, id, "sig-fund", now);
+    const claim = { dropId: id, slotIndex: 0, wallet: "Rec1pient1111111111111111111111111111111111", identityId: recipientId, signature: "sig-claim" };
+    assert.equal(await markSlotClaimed(db, claim, now), true);
+    assert.equal(await markSlotClaimed(db, { ...claim, signature: "sig-claim-2" }, now), false);
+
+    const drop = await findDropByPublicId(db, "p".repeat(32));
+    assert.equal(drop?.slot.status, "claimed");
+    assert.equal(drop?.slot.claimSignature, "sig-claim");
+    assert.equal(drop?.slot.boundWallet, claim.wallet);
+  });
+});
+
+describe("operations", () => {
+  it("stores an operation and finds it by id and by idempotency key", async () => {
+    const dropId = await insertDrop(db, newDrop(), now);
+    await insertOperation(db, newOperation(dropId), now);
+    const byId = await findOperation(db, "o".repeat(32));
+    assert.equal(byId?.state, "prepared");
+    assert.equal(byId?.kind, "fund");
+    assert.equal(byId?.lastValidBlockHeight, 1_000);
+    assert.equal((await findOperationByKey(db, "k".repeat(32)))?.id, "o".repeat(32));
+    await assert.rejects(insertOperation(db, newOperation(dropId, { id: "x".repeat(32) }), now), "the idempotency key is unique");
+  });
+
+  it("reserves the approver's signature for an operation only once", async () => {
+    const dropId = await insertDrop(db, newDrop(), now);
+    await insertOperation(db, newOperation(dropId, { kind: "claim", slotIndex: 0, identityId: recipientId }), now);
+    assert.equal(await reserveCosign(db, "o".repeat(32), now), true);
+    assert.equal(await reserveCosign(db, "o".repeat(32), now), false);
+  });
+
+  it("moves through submitted to confirmed, or to failed with a reason", async () => {
+    const dropId = await insertDrop(db, newDrop(), now);
+    await insertOperation(db, newOperation(dropId), now);
+    assert.equal(await markOperationSubmitted(db, "o".repeat(32), "sig-1", now), true);
+    assert.equal(await markOperationSubmitted(db, "o".repeat(32), "sig-2", now), false);
+    await markOperationConfirmed(db, "o".repeat(32), now);
+    const confirmed = await findOperation(db, "o".repeat(32));
+    assert.equal(confirmed?.state, "confirmed");
+    assert.equal(confirmed?.signature, "sig-1");
+
+    await insertOperation(db, newOperation(dropId, { id: "y".repeat(32), idempotencyKey: "j".repeat(32) }), now);
+    await markOperationFailed(db, "y".repeat(32), "The gift expired.", now);
+    const failed = await findOperation(db, "y".repeat(32));
+    assert.equal(failed?.state, "failed");
+    assert.equal(failed?.failureReason, "The gift expired.");
+  });
+});

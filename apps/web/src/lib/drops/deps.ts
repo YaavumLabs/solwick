@@ -1,0 +1,44 @@
+import type { Keypair, PublicKey } from "@solana/web3.js";
+import type { FetchLike } from "../auth/github";
+import type { Database } from "../db/types";
+import type { ChainClient } from "../solana/chain";
+import type { SendableToken } from "./compose";
+
+/** What the gift services need. The routes build it from the environment; tests build it from fakes. */
+
+export interface DropToken extends SendableToken {
+  readonly mint: string;
+  readonly tokenProgram: string;
+  readonly marketId: string | null;
+  readonly referenceMint: string | null;
+}
+
+export interface DropDeps {
+  readonly db: Database;
+  readonly chain: ChainClient;
+  readonly programId: PublicKey;
+  /** The server's approver key. It co-signs claims and pays their fees. */
+  readonly approver: Keypair;
+  readonly tokens: readonly DropToken[];
+  readonly github: { readonly fetch: FetchLike; readonly token?: string };
+  readonly now: () => Date;
+  /** Overrides for the claim allowances below; tests use them. */
+  readonly limits?: Partial<DropLimits>;
+}
+
+/** The approver pays every claim's fee and the recipient's token account rent, so claims are rationed. */
+export interface DropLimits {
+  /** Claims one account may start in any 24 hours. */
+  readonly claimsPerDay: number;
+  /** Below this SOL balance the approver stops co-signing, so it can always finish what it started. */
+  readonly approverFloorLamports: number;
+}
+
+export const DEFAULT_LIMITS: DropLimits = { claimsPerDay: 10, approverFloorLamports: 10_000_000 };
+
+export const limitsOf = (deps: DropDeps): DropLimits => ({ ...DEFAULT_LIMITS, ...deps.limits });
+
+/** How long a new gift stays claimable. The program allows 60 seconds to 30 days. */
+export const GIFT_LIFETIME_MS = 7 * 86_400_000;
+/** Claims are not prepared this close to the deadline, so one cannot land after it. */
+export const CLAIM_CUTOFF_MS = 90_000;

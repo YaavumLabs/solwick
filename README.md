@@ -9,14 +9,14 @@ Attach a Solana token to a meme and send it through a normal link to someone's s
 
 ## Status
 
-**Milestones M0 and M1 are done: the Solana program is live on devnet and tested. The website cannot send or claim yet.**
+**Milestones M0 and M1 are done: the Solana program is live on devnet and tested. M2 adds GitHub sign-in, sending and claiming on the website.**
 
 | Part | State |
 |---|---|
 | Solana program | Deployed on devnet. Creates gifts, pays claims, splits a share into a payout and a child gift, and refunds what expires. 13 tests pass. |
 | Devnet proof | A script runs the whole story with real transactions. Links are under [Evidence on devnet](#evidence-on-devnet). |
-| Website | Starts and shows which network, program and test token this build points at. No send or claim screens yet. |
-| Identity, sharing, CoinGecko pricing | Not built. See the milestones. |
+| Website (M2) | GitHub sign-in, a composer that funds a gift from your wallet, a gift page anyone can open, and "Keep all" for the GitHub account it was sent to. Built and unit tested; the full devnet run needs the secrets below. |
+| Passing a gift forward, CoinGecko pricing | Not built. See the milestones. |
 
 Everything runs on **Solana devnet with test tokens that have no market value**.
 
@@ -44,7 +44,24 @@ pnpm install
 pnpm dev
 ```
 
-The site runs at http://localhost:3000. For the features in later milestones, copy `apps/web/.env.example` to `apps/web/.env.local` and fill it in.
+The site runs at http://localhost:3000. The setup page works with no secrets. Sending and claiming need a few, described below.
+
+### Set up sign-in, sending and claiming
+
+1. Create a GitHub OAuth app (github.com > Settings > Developer settings > OAuth Apps) with the callback URL `<APP_URL>/api/oauth/github/callback`. It asks for no scopes.
+2. Copy `apps/web/.env.example` to `apps/web/.env.local` and fill in `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `SESSION_SECRET` (32 or more random characters), `DATABASE_URL`, `SOLANA_RPC_URL` (a private devnet RPC is best) and one of `APPROVER_KEY_PATH` or `APPROVER_SECRET_KEY`.
+3. Keep a little devnet SOL on the approver. It pays the fee and the recipient's token account rent for every claim, so recipients need no SOL.
+4. Create the tables: `pnpm --filter web db:migrate`. It is safe to run again.
+5. `pnpm dev`, sign in, and open **Send a meme**. The sender's wallet needs devnet SOL for the funding fee and DEMO-BONK to send (`pnpm mint:to <wallet address> 1000000`).
+
+How it fits together:
+
+- **Sign-in.** A small OAuth flow with PKCE and a state value. The flow is saved for the browser that started it and can be used once. A gift is matched to the recipient's numeric GitHub account ID, never the username, so a renamed or re-registered username cannot claim it.
+- **Funding.** The server builds the `create_drop` transaction and the sender's wallet signs it. The gift shows **Funded**, with its link and QR code, only after the network confirms it and the server has read the gift back from the chain.
+- **Claiming.** Opening a gift page never uses up anything. The recipient signs in with GitHub, connects a wallet and taps **Keep all**. The server checks the account, builds the claim, checks the wallet's signature over exactly that transaction, co-signs as the approver and sends it. Any other account sees "This gift belongs to a different account."
+- **If someone leaves early.** A funding or claim that confirms after its sender closed the tab is recorded the next time the gift page or the share page opens. Those pages only read the chain to do this; they never send anything.
+- **Who pays for claims.** The approver pays each claim's fee and the recipient's token account rent. To keep that from being drained, one GitHub account can start at most 10 claims a day, and claims pause while the approver holds less than 0.01 SOL. Rate limits are kept in memory per server process, which is enough for one devnet instance; a shared store would be needed to run several.
+- **Tests.** `pnpm test` runs the web tests with `node:test`. They use PGlite (Postgres compiled to WebAssembly) and a simulated program, so they need no secrets.
 
 ## Solana
 

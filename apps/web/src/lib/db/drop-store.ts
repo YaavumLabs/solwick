@@ -1,0 +1,422 @@
+import type { Queryable } from "./types";
+
+/** SQL for assets, gifts, guest slots and recoverable operations. Units are read back as text. */
+
+export interface NewAsset {
+  readonly network: "devnet";
+  readonly mint: string;
+  readonly tokenProgram: string;
+  readonly decimals: number;
+  readonly symbol: string;
+  readonly name: string;
+  readonly isTestToken: boolean;
+  readonly marketId: string | null;
+  readonly referenceMint: string | null;
+}
+
+export interface NewDrop {
+  readonly publicId: string;
+  readonly dropIdHex: string;
+  readonly programId: string;
+  readonly dropAddress: string;
+  readonly vaultAddress: string;
+  readonly assetId: string;
+  readonly senderIdentityId: string;
+  readonly funderWallet: string;
+  readonly approver: string;
+  readonly shareUnits: bigint;
+  readonly slotCount: number;
+  readonly rosterCommitmentHex: string;
+  readonly expiresAt: Date;
+  readonly caption: string;
+  readonly templateId: string;
+  readonly altText: string;
+  readonly slot: {
+    readonly provider: "github";
+    readonly providerUserId: string;
+    readonly recipientLogin: string;
+    readonly saltHex: string;
+  };
+}
+
+export type DropState = "funding" | "funded";
+export type SlotStatus = "reserved" | "claimed";
+
+export interface DropRecord {
+  readonly id: string;
+  readonly publicId: string;
+  readonly dropIdHex: string;
+  readonly programId: string;
+  readonly dropAddress: string;
+  readonly vaultAddress: string;
+  readonly senderIdentityId: string;
+  readonly senderLogin: string;
+  readonly funderWallet: string;
+  readonly approver: string;
+  readonly shareUnits: bigint;
+  readonly fundedUnits: bigint;
+  readonly slotCount: number;
+  readonly rosterCommitmentHex: string;
+  readonly expiresAt: Date;
+  readonly caption: string;
+  readonly templateId: string;
+  readonly altText: string;
+  readonly state: DropState;
+  readonly fundingSignature: string | null;
+  readonly createdAt: Date;
+  readonly asset: {
+    readonly id: string;
+    readonly mint: string;
+    readonly tokenProgram: string;
+    readonly decimals: number;
+    readonly symbol: string;
+    readonly name: string;
+    readonly isTestToken: boolean;
+  };
+  /** M2 gifts have exactly one guest slot, index 0. */
+  readonly slot: {
+    readonly index: number;
+    readonly provider: "github";
+    readonly providerUserId: string;
+    readonly recipientLogin: string;
+    readonly saltHex: string;
+    readonly status: SlotStatus;
+    readonly boundWallet: string | null;
+    readonly claimSignature: string | null;
+    readonly claimedAt: Date | null;
+  };
+}
+
+export type OperationKind = "fund" | "claim";
+export type OperationState = "prepared" | "cosigning" | "submitted" | "confirmed" | "failed";
+
+export interface NewOperation {
+  readonly id: string;
+  readonly idempotencyKey: string;
+  readonly kind: OperationKind;
+  readonly identityId: string;
+  readonly dropId: string;
+  readonly slotIndex: number | null;
+  readonly wallet: string;
+  readonly requestDigest: string;
+  readonly messageBase64: string;
+  readonly blockhash: string;
+  readonly lastValidBlockHeight: number;
+}
+
+export interface OperationRecord extends NewOperation {
+  readonly state: OperationState;
+  readonly signature: string | null;
+  readonly failureReason: string | null;
+  readonly createdAt: Date;
+}
+
+export async function upsertAsset(db: Queryable, asset: NewAsset, now: Date = new Date()): Promise<string> {
+  const { rows } = await db.query<{ id: string }>(
+    `INSERT INTO asset (network, mint, token_program, decimals, symbol, name, is_test_token, market_id, reference_mint, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
+     ON CONFLICT (network, mint) DO UPDATE SET
+       token_program = EXCLUDED.token_program, decimals = EXCLUDED.decimals, symbol = EXCLUDED.symbol, name = EXCLUDED.name,
+       is_test_token = EXCLUDED.is_test_token, market_id = EXCLUDED.market_id, reference_mint = EXCLUDED.reference_mint,
+       updated_at = EXCLUDED.updated_at
+     RETURNING id::text`,
+    [asset.network, asset.mint, asset.tokenProgram, asset.decimals, asset.symbol, asset.name, asset.isTestToken, asset.marketId, asset.referenceMint, now],
+  );
+  return rows[0].id;
+}
+
+export async function findAssetByMint(db: Queryable, network: "devnet", mint: string): Promise<{ id: string; decimals: number } | null> {
+  const { rows } = await db.query<{ id: string; decimals: number }>(
+    "SELECT id::text, decimals FROM asset WHERE network = $1 AND mint = $2 AND approved",
+    [network, mint],
+  );
+  return rows[0] ?? null;
+}
+
+/** Saves a gift and its single guest slot together. */
+export async function insertDrop(db: Queryable, drop: NewDrop, now: Date): Promise<string> {
+  const { rows } = await db.query<{ id: string }>(
+    `WITH new_drop AS (
+       INSERT INTO meme_drop (public_id, drop_id_hex, program_id, drop_address, vault_address, asset_id, sender_identity_id,
+         funder_wallet, approver, share_units, slot_count, roster_commitment_hex, expires_at, caption, template_id, alt_text, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::numeric, $11, $12, $13, $14, $15, $16, $17)
+       RETURNING id
+     ), new_slot AS (
+       INSERT INTO guest_slot (drop_id, slot_index, provider, provider_user_id, recipient_login, salt_hex)
+       SELECT id, 0, $18, $19, $20, $21 FROM new_drop
+     )
+     SELECT id::text FROM new_drop`,
+    [
+      drop.publicId,
+      drop.dropIdHex,
+      drop.programId,
+      drop.dropAddress,
+      drop.vaultAddress,
+      drop.assetId,
+      drop.senderIdentityId,
+      drop.funderWallet,
+      drop.approver,
+      drop.shareUnits.toString(),
+      drop.slotCount,
+      drop.rosterCommitmentHex,
+      drop.expiresAt,
+      drop.caption,
+      drop.templateId,
+      drop.altText,
+      now,
+      drop.slot.provider,
+      drop.slot.providerUserId,
+      drop.slot.recipientLogin,
+      drop.slot.saltHex,
+    ],
+  );
+  return rows[0].id;
+}
+
+interface DropRow {
+  id: string;
+  public_id: string;
+  drop_id_hex: string;
+  program_id: string;
+  drop_address: string;
+  vault_address: string;
+  sender_identity_id: string;
+  sender_login: string;
+  funder_wallet: string;
+  approver: string;
+  share_units: string;
+  slot_count: number;
+  roster_commitment_hex: string;
+  expires_at: Date;
+  caption: string;
+  template_id: string;
+  alt_text: string;
+  state: DropState;
+  funding_signature: string | null;
+  created_at: Date;
+  asset_id: string;
+  mint: string;
+  token_program: string;
+  decimals: number;
+  symbol: string;
+  name: string;
+  is_test_token: boolean;
+  slot_index: number;
+  provider: "github";
+  provider_user_id: string;
+  recipient_login: string;
+  salt_hex: string;
+  status: SlotStatus;
+  bound_wallet: string | null;
+  claim_signature: string | null;
+  claimed_at: Date | null;
+}
+
+const DROP_SELECT = `
+  SELECT d.id::text, d.public_id, d.drop_id_hex, d.program_id, d.drop_address, d.vault_address,
+    d.sender_identity_id::text, sender.login AS sender_login, d.funder_wallet, d.approver, d.share_units::text,
+    d.slot_count, d.roster_commitment_hex, d.expires_at, d.caption, d.template_id, d.alt_text, d.state,
+    d.funding_signature, d.created_at,
+    a.id::text AS asset_id, a.mint, a.token_program, a.decimals, a.symbol, a.name, a.is_test_token,
+    s.slot_index, s.provider, s.provider_user_id, s.recipient_login, s.salt_hex, s.status, s.bound_wallet,
+    s.claim_signature, s.claimed_at
+  FROM meme_drop d
+  JOIN identity sender ON sender.id = d.sender_identity_id
+  JOIN asset a ON a.id = d.asset_id
+  JOIN guest_slot s ON s.drop_id = d.id AND s.slot_index = 0`;
+
+function toDrop(row: DropRow): DropRecord {
+  const shareUnits = BigInt(row.share_units);
+  return {
+    id: row.id,
+    publicId: row.public_id,
+    dropIdHex: row.drop_id_hex,
+    programId: row.program_id,
+    dropAddress: row.drop_address,
+    vaultAddress: row.vault_address,
+    senderIdentityId: row.sender_identity_id,
+    senderLogin: row.sender_login,
+    funderWallet: row.funder_wallet,
+    approver: row.approver,
+    shareUnits,
+    fundedUnits: shareUnits * BigInt(row.slot_count),
+    slotCount: row.slot_count,
+    rosterCommitmentHex: row.roster_commitment_hex,
+    expiresAt: new Date(row.expires_at),
+    caption: row.caption,
+    templateId: row.template_id,
+    altText: row.alt_text,
+    state: row.state,
+    fundingSignature: row.funding_signature,
+    createdAt: new Date(row.created_at),
+    asset: {
+      id: row.asset_id,
+      mint: row.mint,
+      tokenProgram: row.token_program,
+      decimals: row.decimals,
+      symbol: row.symbol,
+      name: row.name,
+      isTestToken: row.is_test_token,
+    },
+    slot: {
+      index: row.slot_index,
+      provider: row.provider,
+      providerUserId: row.provider_user_id,
+      recipientLogin: row.recipient_login,
+      saltHex: row.salt_hex,
+      status: row.status,
+      boundWallet: row.bound_wallet,
+      claimSignature: row.claim_signature,
+      claimedAt: row.claimed_at ? new Date(row.claimed_at) : null,
+    },
+  };
+}
+
+export async function findDropByPublicId(db: Queryable, publicId: string): Promise<DropRecord | null> {
+  const { rows } = await db.query<DropRow>(`${DROP_SELECT} WHERE d.public_id = $1`, [publicId]);
+  return rows[0] ? toDrop(rows[0]) : null;
+}
+
+export async function findDropById(db: Queryable, id: string): Promise<DropRecord | null> {
+  const { rows } = await db.query<DropRow>(`${DROP_SELECT} WHERE d.id = $1`, [id]);
+  return rows[0] ? toDrop(rows[0]) : null;
+}
+
+/** Records the confirmed funding transaction. True only for the call that made the change. */
+export async function markDropFunded(db: Queryable, dropId: string, signature: string, now: Date): Promise<boolean> {
+  const { rows } = await db.query<{ id: string }>(
+    "UPDATE meme_drop SET state = 'funded', funding_signature = $2, funded_at = $3 WHERE id = $1 AND state = 'funding' RETURNING id::text",
+    [dropId, signature, now],
+  );
+  return rows.length === 1;
+}
+
+export interface SlotClaim {
+  readonly dropId: string;
+  readonly slotIndex: number;
+  readonly wallet: string;
+  readonly identityId: string;
+  readonly signature: string;
+}
+
+/** Records the confirmed claim. True only for the call that made the change. */
+export async function markSlotClaimed(db: Queryable, claim: SlotClaim, now: Date): Promise<boolean> {
+  const { rows } = await db.query<{ id: string }>(
+    `UPDATE guest_slot SET status = 'claimed', bound_wallet = $3, claimed_by_identity_id = $4, claim_signature = $5, claimed_at = $6
+     WHERE drop_id = $1 AND slot_index = $2 AND status = 'reserved' RETURNING id::text`,
+    [claim.dropId, claim.slotIndex, claim.wallet, claim.identityId, claim.signature, now],
+  );
+  return rows.length === 1;
+}
+
+interface OperationRow {
+  id: string;
+  idempotency_key: string;
+  kind: OperationKind;
+  identity_id: string;
+  drop_id: string;
+  slot_index: number | null;
+  wallet: string;
+  request_digest: string;
+  message_base64: string;
+  blockhash: string;
+  last_valid_block_height: string;
+  state: OperationState;
+  signature: string | null;
+  failure_reason: string | null;
+  created_at: Date;
+}
+
+const OPERATION_SELECT = `
+  SELECT id, idempotency_key, kind, identity_id::text, drop_id::text, slot_index, wallet, request_digest, message_base64,
+    blockhash, last_valid_block_height::text, state, signature, failure_reason, created_at
+  FROM operation`;
+
+const toOperation = (row: OperationRow): OperationRecord => ({
+  id: row.id,
+  idempotencyKey: row.idempotency_key,
+  kind: row.kind,
+  identityId: row.identity_id,
+  dropId: row.drop_id,
+  slotIndex: row.slot_index,
+  wallet: row.wallet,
+  requestDigest: row.request_digest,
+  messageBase64: row.message_base64,
+  blockhash: row.blockhash,
+  lastValidBlockHeight: Number(row.last_valid_block_height),
+  state: row.state,
+  signature: row.signature,
+  failureReason: row.failure_reason,
+  createdAt: new Date(row.created_at),
+});
+
+export async function insertOperation(db: Queryable, op: NewOperation, now: Date): Promise<void> {
+  await db.query(
+    `INSERT INTO operation (id, idempotency_key, kind, identity_id, drop_id, slot_index, wallet, request_digest, message_base64,
+       blockhash, last_valid_block_height, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)`,
+    [op.id, op.idempotencyKey, op.kind, op.identityId, op.dropId, op.slotIndex, op.wallet, op.requestDigest, op.messageBase64, op.blockhash, op.lastValidBlockHeight, now],
+  );
+}
+
+export async function findOperation(db: Queryable, id: string): Promise<OperationRecord | null> {
+  const { rows } = await db.query<OperationRow>(`${OPERATION_SELECT} WHERE id = $1`, [id]);
+  return rows[0] ? toOperation(rows[0]) : null;
+}
+
+export async function findOperationByKey(db: Queryable, idempotencyKey: string): Promise<OperationRecord | null> {
+  const { rows } = await db.query<OperationRow>(`${OPERATION_SELECT} WHERE idempotency_key = $1`, [idempotencyKey]);
+  return rows[0] ? toOperation(rows[0]) : null;
+}
+
+/** Claims the right to co-sign a prepared operation. Only one caller ever gets true. */
+export async function reserveCosign(db: Queryable, id: string, now: Date): Promise<boolean> {
+  const { rows } = await db.query<{ id: string }>(
+    "UPDATE operation SET state = 'cosigning', updated_at = $2 WHERE id = $1 AND state = 'prepared' RETURNING id",
+    [id, now],
+  );
+  return rows.length === 1;
+}
+
+export async function markOperationSubmitted(db: Queryable, id: string, signature: string, now: Date): Promise<boolean> {
+  const { rows } = await db.query<{ id: string }>(
+    `UPDATE operation SET state = 'submitted', signature = $2, last_checked_at = $3, updated_at = $3
+     WHERE id = $1 AND state IN ('prepared', 'cosigning') RETURNING id`,
+    [id, signature, now],
+  );
+  return rows.length === 1;
+}
+
+export async function markOperationConfirmed(db: Queryable, id: string, now: Date): Promise<void> {
+  await db.query(
+    "UPDATE operation SET state = 'confirmed', last_checked_at = $2, updated_at = $2 WHERE id = $1 AND state IN ('submitted', 'confirmed')",
+    [id, now],
+  );
+}
+
+export async function markOperationFailed(db: Queryable, id: string, reason: string, now: Date): Promise<void> {
+  await db.query(
+    "UPDATE operation SET state = 'failed', failure_reason = $2, last_checked_at = $3, updated_at = $3 WHERE id = $1 AND state <> 'confirmed'",
+    [id, reason, now],
+  );
+}
+
+export async function touchOperation(db: Queryable, id: string, now: Date): Promise<void> {
+  await db.query("UPDATE operation SET last_checked_at = $2 WHERE id = $1", [id, now]);
+}
+
+/** This gift's operations that were sent or are being co-signed, whose result is not recorded yet. */
+export async function findOpenOperations(db: Queryable, dropId: string): Promise<OperationRecord[]> {
+  const { rows } = await db.query<OperationRow>(`${OPERATION_SELECT} WHERE drop_id = $1 AND state IN ('cosigning', 'submitted') ORDER BY created_at`, [dropId]);
+  return rows.map(toOperation);
+}
+
+/** Claims an account has had co-signed since a moment, whether or not they have confirmed yet. */
+export async function countClaimsSince(db: Queryable, identityId: string, since: Date): Promise<number> {
+  const { rows } = await db.query<{ count: string }>(
+    `SELECT count(*)::text AS count FROM operation
+     WHERE identity_id = $1 AND kind = 'claim' AND state IN ('cosigning', 'submitted', 'confirmed') AND created_at > $2`,
+    [identityId, since],
+  );
+  return Number(rows[0]?.count ?? "0");
+}
