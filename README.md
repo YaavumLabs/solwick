@@ -4,7 +4,8 @@
 
 Attach a Solana token to a meme and send it through a normal link to someone's social account. The recipient proves the account is theirs, keeps some, changes the caption and passes the rest to another person. Built for the CoinGecko × Superteam Long Tail event, Consumer Apps track.
 
-Build plan: [MILESTONES.md](MILESTONES.md)
+- Product and engineering brief: [Dots-Pay-Meme-Drops.md](Dots-Pay-Meme-Drops.md)
+- Build plan: [MILESTONES.md](MILESTONES.md)
 
 ## Status
 

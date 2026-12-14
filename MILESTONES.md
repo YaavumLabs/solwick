@@ -25,7 +25,7 @@ These are simplifications for the hackathon build. Each one is disclosed in the 
 **Target:** 14 December, 18:00
 
 - [x] Commit this plan and the M0 work (branch `m0-foundation`).
-- [ ] Decide how the spec is committed. Its section 8 names files in the private Dots Pay repository and says to keep those references out of public material, and this repository becomes public in M5. Until then the spec stays out of git.
+- [x] Commit the spec with its private references removed. Section 8 named files in the private Dots Pay repository, and this repository becomes public in M5, so that section now describes the relationship without them. The team's original copy stays local as `Dots-Pay-Meme-Drops.private.md`, which git ignores.
 - [x] Solana toolchain: Docker with the pinned Anchor image, wrapped by `scripts/anchor.mjs` (`pnpm program:build`, `pnpm program:test`). A cold build and test takes about three minutes.
 - [x] Scaffold the repo: `programs/meme_drops`, `apps/web`, `scripts/`.
 - [x] Create devnet keypairs for deploy, approver, two test wallets and the program address. They live in `keys/`, which git ignores.

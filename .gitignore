@@ -27,3 +27,6 @@ keys/
 # Build output and test coverage
 coverage/
 *.pem
+
+# Team-only copies of documents that name private material
+*.private.md
