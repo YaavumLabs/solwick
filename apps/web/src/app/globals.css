@@ -24,3 +24,27 @@ body {
   color: var(--foreground);
   font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
 }
+
+/* Native controls (range, select, scrollbars) follow the light or dark theme. */
+html {
+  color-scheme: light dark;
+}
+
+/* A visible keyboard focus ring everywhere. It is drawn outside the control in the page's text colour, so
+   it shows around dark buttons too, in both themes. */
+:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+
+/* Honour reduced motion: loading pulses, spinners and transitions stop moving. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
