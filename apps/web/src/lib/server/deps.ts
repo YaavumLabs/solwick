@@ -2,6 +2,7 @@ import "server-only";
 import { Connection, PublicKey, type Keypair } from "@solana/web3.js";
 import { Pool, type PoolClient } from "pg";
 import type { SignInDeps } from "../auth/flow";
+import { createGithubLookupCache, type GithubLookupCache } from "../auth/github-cache";
 import { network, tokens } from "../config";
 import type { Database, Queryable } from "../db/types";
 import type { DropDeps, DropToken } from "../drops/deps";
@@ -19,6 +20,8 @@ interface ServerSingletons {
   pool?: Pool;
   chain?: ChainClient;
   approver?: Keypair;
+  /** Login-to-account lookups, shared by every request this process serves. */
+  githubLookups?: GithubLookupCache;
 }
 
 const singletons = globalThis as typeof globalThis & { __memeDrops?: ServerSingletons };
@@ -90,7 +93,7 @@ export function getDropDeps(): DropDeps {
     programId: programId(),
     approver: (cache.approver ??= env.approver()),
     tokens: sendableTokens(),
-    github: { fetch: (input, init) => fetch(input, init), token: env.githubLookupToken() },
+    github: { fetch: (input, init) => fetch(input, init), token: env.githubLookupToken(), cache: (cache.githubLookups ??= createGithubLookupCache()) },
     now: () => new Date(),
     // marketDeps() re-reads MARKET_DEMO_CONTROLS on every call, as the market routes do.
     market: createDropMarket(marketDeps),

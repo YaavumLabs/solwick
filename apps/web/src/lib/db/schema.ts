@@ -59,6 +59,8 @@ CREATE TABLE IF NOT EXISTS auth_session (
   revoked_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS auth_session_expires_idx ON auth_session (expires_at);
+-- M5: finds who last signed in holding a login, to drop a stale cached GitHub lookup.
+CREATE INDEX IF NOT EXISTS identity_login_idx ON identity (provider, lower(login));
 
 CREATE TABLE IF NOT EXISTS meme_drop (
   id BIGSERIAL PRIMARY KEY,

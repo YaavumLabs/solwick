@@ -1,5 +1,6 @@
 import type { Keypair, PublicKey } from "@solana/web3.js";
 import type { FetchLike } from "../auth/github";
+import type { GithubLookupCache } from "../auth/github-cache";
 import type { Database } from "../db/types";
 import type { ChainClient } from "../solana/chain";
 import type { DropMarket } from "./budget";
@@ -21,7 +22,8 @@ export interface DropDeps {
   /** The server's approver key. It co-signs claims and pays their fees. */
   readonly approver: Keypair;
   readonly tokens: readonly DropToken[];
-  readonly github: { readonly fetch: FetchLike; readonly token?: string };
+  /** GitHub lookups of a recipient's login. The optional cache spares the shared keyless quota. */
+  readonly github: { readonly fetch: FetchLike; readonly token?: string; readonly cache?: GithubLookupCache };
   readonly now: () => Date;
   /**
    * The CoinGecko price for USD budgets and USD values. Optional: without it USD budgets are refused and

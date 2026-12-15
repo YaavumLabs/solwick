@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { PublicKey } from "@solana/web3.js";
 import { GithubError, lookupGithubUser, type GithubAccount } from "../auth/github";
 import type { Viewer } from "../auth/session";
+import { findLoginHolderVerifiedSince } from "../db/auth-store";
 import { findDropById, findOperationByKey, insertDrop, insertOperation, upsertAsset, type OperationRecord } from "../db/drop-store";
 import { isUniqueViolation } from "../db/types";
 import { createDropInstruction, associatedTokenAddress, dropAddress } from "../solana/instructions";
@@ -91,7 +92,7 @@ const wantsSimulatedStale = (fields: Record<string, unknown>): boolean => fields
 export async function resolveRecipient(deps: DropDeps, viewer: Viewer, login: string): Promise<GithubAccount> {
   let account: GithubAccount | null;
   try {
-    account = await lookupGithubUser(deps.github.fetch, login, deps.github.token);
+    account = await lookupRecipientAccount(deps, login);
   } catch (error) {
     if (error instanceof GithubError) throw new DropError("github_unavailable", "GitHub could not be reached. Try again in a moment.");
     throw error;
@@ -99,6 +100,25 @@ export async function resolveRecipient(deps: DropDeps, viewer: Viewer, login: st
   if (!account) throw new DropError("recipient_not_found", "No GitHub account has that username.", { recipient: "No GitHub account has that username." });
   if (account.type !== "User") throw new DropError("recipient_not_user", "Gifts go to a person's account, not an organization.", { recipient: "That is an organization." });
   if (account.id === viewer.providerUserId) throw new DropError("self_send", "You cannot send a gift to yourself.", { recipient: "That is your own account." });
+  return account;
+}
+
+/**
+ * A login's account, from the short cache when it holds a fresh answer. A cached answer is dropped when a
+ * sign-in since it was fetched shows the login now belongs to a different account (or, for "no such login",
+ * to anyone): GitHub lets a login change hands, so the cache is never trusted over a newer proof.
+ */
+async function lookupRecipientAccount(deps: DropDeps, login: string): Promise<GithubAccount | null> {
+  const { cache } = deps.github;
+  if (!cache) return lookupGithubUser(deps.github.fetch, login, deps.github.token);
+  const hit = cache.get(login);
+  if (hit) {
+    const holder = await findLoginHolderVerifiedSince(deps.db, "github", login, hit.fetchedAt);
+    if (holder === null || holder === hit.account?.id) return hit.account;
+    cache.forget(login);
+  }
+  const account = await lookupGithubUser(deps.github.fetch, login, deps.github.token);
+  cache.set(login, account);
   return account;
 }
 

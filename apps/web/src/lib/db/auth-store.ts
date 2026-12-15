@@ -75,6 +75,20 @@ export async function findIdentityByProviderId(db: Queryable, provider: "github"
   return rows[0] ? toIdentity(rows[0]) : null;
 }
 
+/**
+ * The account that most recently proved, by signing in after a moment, that it holds this login. GitHub
+ * logins are case-insensitive. Used to drop a cached lookup once the login has changed hands.
+ */
+export async function findLoginHolderVerifiedSince(db: Queryable, provider: "github", login: string, since: Date): Promise<string | null> {
+  const { rows } = await db.query<{ provider_user_id: string }>(
+    `SELECT provider_user_id FROM identity
+     WHERE provider = $1 AND lower(login) = lower($2) AND verified_at > $3 AND revoked_at IS NULL
+     ORDER BY verified_at DESC LIMIT 1`,
+    [provider, login, since],
+  );
+  return rows[0]?.provider_user_id ?? null;
+}
+
 export async function insertAuthFlow(db: Queryable, flow: NewAuthFlow, now: Date): Promise<void> {
   // Old flows nobody finished are cleared as new ones start.
   await db.query("DELETE FROM auth_flow WHERE expires_at < $1", [now]);
