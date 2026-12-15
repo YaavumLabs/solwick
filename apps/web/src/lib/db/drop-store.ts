@@ -31,16 +31,36 @@ export interface NewDrop {
   readonly caption: string;
   readonly templateId: string;
   readonly altText: string;
-  readonly slot: {
-    readonly provider: "github";
-    readonly providerUserId: string;
-    readonly recipientLogin: string;
-    readonly saltHex: string;
-  };
+  /** Slot 0: a one-person gift's only guest, or the first guest of a Token Rain. */
+  readonly slot: NewGuestSlot;
+  /** "rain" for a Token Rain guest list. Defaults to "single". */
+  readonly mode?: DropMode;
+  /** Token Rain guests after the first, in roster order, each with its own slot index from 1. */
+  readonly additionalSlots?: readonly (NewGuestSlot & { readonly index: number })[];
 }
 
+export interface NewGuestSlot {
+  readonly provider: "github";
+  readonly providerUserId: string;
+  readonly recipientLogin: string;
+  readonly saltHex: string;
+}
+
+export type DropMode = "single" | "rain";
 export type DropState = "funding" | "funded";
 export type SlotStatus = "reserved" | "claimed";
+
+export interface GuestSlotRecord {
+  readonly index: number;
+  readonly provider: "github";
+  readonly providerUserId: string;
+  readonly recipientLogin: string;
+  readonly saltHex: string;
+  readonly status: SlotStatus;
+  readonly boundWallet: string | null;
+  readonly claimSignature: string | null;
+  readonly claimedAt: Date | null;
+}
 
 export interface DropRecord {
   readonly id: string;
@@ -61,6 +81,7 @@ export interface DropRecord {
   readonly caption: string;
   readonly templateId: string;
   readonly altText: string;
+  readonly mode: DropMode;
   readonly state: DropState;
   readonly fundingSignature: string | null;
   readonly createdAt: Date;
@@ -73,18 +94,13 @@ export interface DropRecord {
     readonly name: string;
     readonly isTestToken: boolean;
   };
-  /** M2 gifts have exactly one guest slot, index 0. */
-  readonly slot: {
-    readonly index: number;
-    readonly provider: "github";
-    readonly providerUserId: string;
-    readonly recipientLogin: string;
-    readonly saltHex: string;
-    readonly status: SlotStatus;
-    readonly boundWallet: string | null;
-    readonly claimSignature: string | null;
-    readonly claimedAt: Date | null;
-  };
+  /**
+   * Slot 0. For a one-person gift it is the only slot. Token Rain code must use `slots` and `selectSlot`
+   * (lib/drops/slots.ts) instead: slot 0 belongs to the first guest only.
+   */
+  readonly slot: GuestSlotRecord;
+  /** Every guest slot, in slot order. One for a one-person gift, up to four for Token Rain. */
+  readonly slots: readonly GuestSlotRecord[];
 }
 
 export type OperationKind = "fund" | "claim";
@@ -133,13 +149,13 @@ export async function findAssetByMint(db: Queryable, network: "devnet", mint: st
   return rows[0] ?? null;
 }
 
-/** Saves a gift and its single guest slot together. */
+/** Saves a gift and its guest slots. Pass a transaction when there are additional slots, so all land together. */
 export async function insertDrop(db: Queryable, drop: NewDrop, now: Date): Promise<string> {
   const { rows } = await db.query<{ id: string }>(
     `WITH new_drop AS (
        INSERT INTO meme_drop (public_id, drop_id_hex, program_id, drop_address, vault_address, asset_id, sender_identity_id,
-         funder_wallet, approver, share_units, slot_count, roster_commitment_hex, expires_at, caption, template_id, alt_text, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::numeric, $11, $12, $13, $14, $15, $16, $17)
+         funder_wallet, approver, share_units, slot_count, roster_commitment_hex, expires_at, caption, template_id, alt_text, created_at, mode)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::numeric, $11, $12, $13, $14, $15, $16, $17, $22)
        RETURNING id
      ), new_slot AS (
        INSERT INTO guest_slot (drop_id, slot_index, provider, provider_user_id, recipient_login, salt_hex)
@@ -168,9 +184,17 @@ export async function insertDrop(db: Queryable, drop: NewDrop, now: Date): Promi
       drop.slot.providerUserId,
       drop.slot.recipientLogin,
       drop.slot.saltHex,
+      drop.mode ?? "single",
     ],
   );
-  return rows[0].id;
+  const id = rows[0].id;
+  for (const slot of drop.additionalSlots ?? []) {
+    await db.query(
+      "INSERT INTO guest_slot (drop_id, slot_index, provider, provider_user_id, recipient_login, salt_hex) VALUES ($1, $2, $3, $4, $5, $6)",
+      [id, slot.index, slot.provider, slot.providerUserId, slot.recipientLogin, slot.saltHex],
+    );
+  }
+  return id;
 }
 
 interface DropRow {
@@ -191,6 +215,7 @@ interface DropRow {
   caption: string;
   template_id: string;
   alt_text: string;
+  mode: DropMode;
   state: DropState;
   funding_signature: string | null;
   created_at: Date;
@@ -215,7 +240,7 @@ interface DropRow {
 const DROP_SELECT = `
   SELECT d.id::text, d.public_id, d.drop_id_hex, d.program_id, d.drop_address, d.vault_address,
     d.sender_identity_id::text, sender.login AS sender_login, d.funder_wallet, d.approver, d.share_units::text,
-    d.slot_count, d.roster_commitment_hex, d.expires_at, d.caption, d.template_id, d.alt_text, d.state,
+    d.slot_count, d.roster_commitment_hex, d.expires_at, d.caption, d.template_id, d.alt_text, d.mode, d.state,
     d.funding_signature, d.created_at,
     a.id::text AS asset_id, a.mint, a.token_program, a.decimals, a.symbol, a.name, a.is_test_token,
     s.slot_index, s.provider, s.provider_user_id, s.recipient_login, s.salt_hex, s.status, s.bound_wallet,
@@ -225,7 +250,31 @@ const DROP_SELECT = `
   JOIN asset a ON a.id = d.asset_id
   JOIN guest_slot s ON s.drop_id = d.id AND s.slot_index = 0`;
 
-function toDrop(row: DropRow): DropRecord {
+interface SlotRow {
+  slot_index: number;
+  provider: "github";
+  provider_user_id: string;
+  recipient_login: string;
+  salt_hex: string;
+  status: SlotStatus;
+  bound_wallet: string | null;
+  claim_signature: string | null;
+  claimed_at: Date | null;
+}
+
+const toSlot = (row: SlotRow): GuestSlotRecord => ({
+  index: row.slot_index,
+  provider: row.provider,
+  providerUserId: row.provider_user_id,
+  recipientLogin: row.recipient_login,
+  saltHex: row.salt_hex,
+  status: row.status,
+  boundWallet: row.bound_wallet,
+  claimSignature: row.claim_signature,
+  claimedAt: row.claimed_at ? new Date(row.claimed_at) : null,
+});
+
+function toDrop(row: DropRow, slots: readonly GuestSlotRecord[]): DropRecord {
   const shareUnits = BigInt(row.share_units);
   return {
     id: row.id,
@@ -246,6 +295,7 @@ function toDrop(row: DropRow): DropRecord {
     caption: row.caption,
     templateId: row.template_id,
     altText: row.alt_text,
+    mode: row.mode,
     state: row.state,
     fundingSignature: row.funding_signature,
     createdAt: new Date(row.created_at),
@@ -258,28 +308,29 @@ function toDrop(row: DropRow): DropRecord {
       name: row.name,
       isTestToken: row.is_test_token,
     },
-    slot: {
-      index: row.slot_index,
-      provider: row.provider,
-      providerUserId: row.provider_user_id,
-      recipientLogin: row.recipient_login,
-      saltHex: row.salt_hex,
-      status: row.status,
-      boundWallet: row.bound_wallet,
-      claimSignature: row.claim_signature,
-      claimedAt: row.claimed_at ? new Date(row.claimed_at) : null,
-    },
+    slot: toSlot(row),
+    slots,
   };
+}
+
+async function withSlots(db: Queryable, row: DropRow | undefined): Promise<DropRecord | null> {
+  if (!row) return null;
+  const { rows } = await db.query<SlotRow>(
+    `SELECT slot_index, provider, provider_user_id, recipient_login, salt_hex, status, bound_wallet, claim_signature, claimed_at
+     FROM guest_slot WHERE drop_id = $1 ORDER BY slot_index`,
+    [row.id],
+  );
+  return toDrop(row, rows.map(toSlot));
 }
 
 export async function findDropByPublicId(db: Queryable, publicId: string): Promise<DropRecord | null> {
   const { rows } = await db.query<DropRow>(`${DROP_SELECT} WHERE d.public_id = $1`, [publicId]);
-  return rows[0] ? toDrop(rows[0]) : null;
+  return withSlots(db, rows[0]);
 }
 
 export async function findDropById(db: Queryable, id: string): Promise<DropRecord | null> {
   const { rows } = await db.query<DropRow>(`${DROP_SELECT} WHERE d.id = $1`, [id]);
-  return rows[0] ? toDrop(rows[0]) : null;
+  return withSlots(db, rows[0]);
 }
 
 /** Records the confirmed funding transaction. True only for the call that made the change. */

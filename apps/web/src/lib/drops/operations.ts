@@ -74,7 +74,8 @@ export async function submitOperation(deps: DropDeps, viewer: Viewer, operationI
   }
 
   if (op.kind === "claim") {
-    const refusal = claimRefusal(drop, viewer, deps.now()) ?? (await claimBudgetRefusal(deps, viewer));
+    // The slot was picked by the server when the claim was prepared; it must still be this account's own.
+    const refusal = claimRefusal(drop, viewer, deps.now(), op.slotIndex ?? 0) ?? (await claimBudgetRefusal(deps, viewer));
     if (refusal) throw refusal;
     if (!(await reserveCosign(deps.db, op.id, deps.now()))) return refresh(deps, op, drop);
   }

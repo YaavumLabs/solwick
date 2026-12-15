@@ -18,7 +18,11 @@ export type DropErrorCode =
   | "github_unavailable"
   | "chain_unavailable"
   | "claim_limit"
-  | "claims_paused";
+  | "claims_paused"
+  | "duplicate_recipient"
+  | "price_unavailable"
+  | "price_stale"
+  | "price_changed";
 
 const STATUS: Record<DropErrorCode, number> = {
   invalid_input: 400,
@@ -37,6 +41,10 @@ const STATUS: Record<DropErrorCode, number> = {
   chain_unavailable: 503,
   claim_limit: 429,
   claims_paused: 503,
+  duplicate_recipient: 422,
+  price_unavailable: 503,
+  price_stale: 503,
+  price_changed: 409,
 };
 
 export class DropError extends Error {

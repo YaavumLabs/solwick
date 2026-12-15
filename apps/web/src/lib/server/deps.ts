@@ -5,6 +5,8 @@ import type { SignInDeps } from "../auth/flow";
 import { network, tokens } from "../config";
 import type { Database, Queryable } from "../db/types";
 import type { DropDeps, DropToken } from "../drops/deps";
+import { createDropMarket } from "../market/drop-market";
+import { marketDeps } from "../market/server";
 import { createRpcChainClient, type ChainClient } from "../solana/chain";
 import { EnvError, env } from "./env";
 
@@ -90,6 +92,8 @@ export function getDropDeps(): DropDeps {
     tokens: sendableTokens(),
     github: { fetch: (input, init) => fetch(input, init), token: env.githubLookupToken() },
     now: () => new Date(),
+    // marketDeps() re-reads MARKET_DEMO_CONTROLS on every call, as the market routes do.
+    market: createDropMarket(marketDeps),
   };
 }
 

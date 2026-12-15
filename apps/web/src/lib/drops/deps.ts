@@ -2,6 +2,7 @@ import type { Keypair, PublicKey } from "@solana/web3.js";
 import type { FetchLike } from "../auth/github";
 import type { Database } from "../db/types";
 import type { ChainClient } from "../solana/chain";
+import type { DropMarket } from "./budget";
 import type { SendableToken } from "./compose";
 
 /** What the gift services need. The routes build it from the environment; tests build it from fakes. */
@@ -22,6 +23,11 @@ export interface DropDeps {
   readonly tokens: readonly DropToken[];
   readonly github: { readonly fetch: FetchLike; readonly token?: string };
   readonly now: () => Date;
+  /**
+   * The CoinGecko price for USD budgets and USD values. Optional: without it USD budgets are refused and
+   * exact token amounts still work, as with a stale price.
+   */
+  readonly market?: DropMarket;
   /** Overrides for the claim allowances below; tests use them. */
   readonly limits?: Partial<DropLimits>;
 }

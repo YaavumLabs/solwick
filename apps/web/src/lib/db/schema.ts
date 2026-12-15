@@ -1,7 +1,7 @@
 import type { Queryable } from "./types";
 
 /**
- * The M2 schema. `CREATE ... IF NOT EXISTS` keeps it safe to run again; `pnpm db:migrate` applies it.
+ * The M2 schema, with Token Rain's guest lists from M4. `CREATE ... IF NOT EXISTS` keeps it safe to run again; `pnpm db:migrate` applies it.
  *
  * Money is stored in integer base units as NUMERIC(20,0), which holds every u64 exactly, and is read
  * back as text so it never passes through a float. A gift is called `meme_drop` because DROP is an SQL
@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS meme_drop (
   slot_count SMALLINT NOT NULL CHECK (slot_count BETWEEN 1 AND 100),
   roster_commitment_hex TEXT NOT NULL CHECK (roster_commitment_hex ~ '^[0-9a-f]{64}$'),
   expires_at TIMESTAMPTZ NOT NULL,
-  mode TEXT NOT NULL DEFAULT 'single' CHECK (mode IN ('single')),
+  mode TEXT NOT NULL DEFAULT 'single' CHECK (mode IN ('single', 'rain')),
   visibility TEXT NOT NULL DEFAULT 'link' CHECK (visibility IN ('link')),
   caption TEXT NOT NULL,
   template_id TEXT NOT NULL,
@@ -98,6 +98,11 @@ CREATE TABLE IF NOT EXISTS guest_slot (
   claimed_at TIMESTAMPTZ,
   UNIQUE (drop_id, slot_index)
 );
+-- One slot per account in a gift, so a guest list can never hold the same person twice (M4 Token Rain).
+CREATE UNIQUE INDEX IF NOT EXISTS guest_slot_account_idx ON guest_slot (drop_id, provider, provider_user_id);
+-- Databases created before Token Rain allowed only 'single'. Dropping and re-adding keeps this safe to rerun.
+ALTER TABLE meme_drop DROP CONSTRAINT IF EXISTS meme_drop_mode_check;
+ALTER TABLE meme_drop ADD CONSTRAINT meme_drop_mode_check CHECK (mode IN ('single', 'rain'));
 
 CREATE TABLE IF NOT EXISTS handoff (
   id BIGSERIAL PRIMARY KEY,

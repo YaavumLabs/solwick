@@ -5,10 +5,13 @@ import { createHash } from "node:crypto";
  * stable account, salted with a secret random value per gift so the public chain does not reveal who
  * the gift is for. The salt and the mapping stay in the database.
  *
- * A one-person gift commits to its single entry directly. Token Rain (M6) commits to a tree of them.
+ * A one-person gift commits to its single entry directly. Token Rain commits to one hash over the ordered
+ * roster (scope decision 2); per-guest membership proofs wait until M6.
  */
 
 const DOMAIN = "meme-drops:roster:v1";
+const ROSTER_DOMAIN = "meme-drops:roster-list:v1";
+const MAX_ROSTER = 100;
 const PROVIDER_ID = /^[1-9][0-9]{0,19}$/;
 
 export interface GuestEntry {
@@ -44,4 +47,29 @@ export function singleGuestCommitment(entry: GuestEntry): Uint8Array {
       .update(identity)
       .digest(),
   );
+}
+
+/**
+ * The commitment for a whole guest list: each entry's own commitment, in slot order, hashed together with the
+ * roster size. One guest gives exactly `singleGuestCommitment`, so a one-person gift is unchanged. The entries
+ * must fill slots 0 to n − 1 in order, for the same gift and share, with no account twice.
+ */
+export function rosterCommitment(entries: readonly GuestEntry[]): Uint8Array {
+  if (entries.length === 0 || entries.length > MAX_ROSTER) throw new RangeError(`A roster has 1 to ${MAX_ROSTER} guests.`);
+  const [first] = entries;
+  const accounts = new Set<string>();
+  entries.forEach((entry, index) => {
+    if (entry.slot !== index) throw new RangeError("Roster entries must fill the slots in order, from 0.");
+    if (entry.shareUnits !== first.shareUnits) throw new RangeError("Every guest in a roster has the same share.");
+    if (Buffer.compare(Buffer.from(entry.dropId), Buffer.from(first.dropId)) !== 0) throw new RangeError("Every roster entry belongs to the same gift.");
+    const account = `${entry.provider}:${entry.providerUserId}`;
+    if (accounts.has(account)) throw new RangeError("An account can hold only one slot in a roster.");
+    accounts.add(account);
+  });
+
+  const leaves = entries.map(singleGuestCommitment);
+  if (leaves.length === 1) return leaves[0];
+  const hash = createHash("sha256").update(ROSTER_DOMAIN, "utf8").update(Uint8Array.of(leaves.length));
+  for (const leaf of leaves) hash.update(leaf);
+  return new Uint8Array(hash.digest());
 }

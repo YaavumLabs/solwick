@@ -6,24 +6,54 @@ import { findDropById, findOperationByKey, insertDrop, insertOperation, upsertAs
 import { isUniqueViolation } from "../db/types";
 import { createDropInstruction, associatedTokenAddress, dropAddress } from "../solana/instructions";
 import { buildUnsignedTransaction, unsignedTransactionFromMessage } from "../solana/transactions";
+import { toPlainString } from "../market/decimal";
+import type { PriceView } from "../market/handlers";
 import { formatTokenAmount } from "./amount";
-import { singleGuestCommitment } from "./commitment";
-import { validateDraft, type ValidDraft } from "./compose";
+import { checkReviewedUnits, quoteBudget, type BudgetQuote, type SplitUsd } from "./budget";
+import { rosterCommitment } from "./commitment";
+import { validateDraft, type AmountMode, type ValidDraft } from "./compose";
 import { GIFT_LIFETIME_MS, type DropDeps, type DropToken } from "./deps";
 import { DropError } from "./errors";
 import { parseWallet, requestDigest, scopedIdempotencyKey } from "./inputs";
 
-/** Previewing and creating a gift. Nothing is shown as funded here: that waits for confirmation. */
+/**
+ * Previewing and creating a gift for one person or a Token Rain guest list. Nothing is shown as funded here:
+ * that waits for confirmation. The funding transaction moves exactly the units the review showed.
+ */
+
+export interface GuestPreview {
+  readonly login: string;
+  readonly avatarUrl: string | null;
+}
 
 export interface DropPreview {
   readonly caption: string;
   readonly templateId: string;
   readonly altText: string;
-  readonly recipient: { readonly login: string; readonly avatarUrl: string | null };
+  /** The first guest, or the only one. */
+  readonly recipient: GuestPreview;
+  /** Every guest, in slot order. */
+  readonly guests: readonly GuestPreview[];
   readonly token: { readonly symbol: string; readonly name: string; readonly mint: string; readonly decimals: number; readonly isTestToken: boolean };
-  /** Exact base units, as a decimal string. */
+  readonly amountMode: AmountMode;
+  /** The USD budget as asked, for a USD budget. */
+  readonly requestedUsd: string | null;
+  /** The whole budget in exact base units, as a decimal string. Send `amountDisplay` back as `amount` to fund it. */
   readonly units: string;
   readonly amountDisplay: string;
+  /** Each guest's share: floor(budget / guests). */
+  readonly shareUnits: string;
+  readonly shareDisplay: string;
+  /** share × guests: what the wallet moves into the gift. */
+  readonly fundedUnits: string;
+  readonly fundedDisplay: string;
+  /** What stays with the sender because it does not divide evenly. */
+  readonly remainderUnits: string;
+  readonly remainderDisplay: string;
+  /** USD values at the price below, only while it is fresh. */
+  readonly usd: SplitUsd | null;
+  /** The CoinGecko price behind the figures, fresh or not, or null when none could be read. */
+  readonly price: PriceView | null;
   readonly expiresAt: string;
 }
 
@@ -32,14 +62,9 @@ export interface CreatedDrop {
   readonly publicId: string;
   /** The unsigned funding transaction for the wallet, base64. */
   readonly transaction: string;
+  /** The units the transaction moves: share × guests. */
   readonly units: string;
   readonly expiresAt: string;
-}
-
-interface ResolvedDraft {
-  readonly draft: ValidDraft;
-  readonly token: DropToken;
-  readonly recipient: GithubAccount;
 }
 
 const asRecord = (input: unknown): Record<string, unknown> =>
@@ -52,6 +77,9 @@ function checkDraft(deps: DropDeps, input: unknown): { draft: ValidDraft; token:
   if (!token) throw new DropError("invalid_input", "Pick a token.", { token: "That token cannot be sent." });
   return { draft: result.draft, token };
 }
+
+/** The demo's simulated stale price, asked for with the exact text "stale". The live price reader decides whether to honour it. */
+const wantsSimulatedStale = (fields: Record<string, unknown>): boolean => fields.simulate === "stale";
 
 /** Resolves the recipient's login to their numeric account, which is what the gift is bound to. */
 async function resolveRecipient(deps: DropDeps, viewer: Viewer, login: string): Promise<GithubAccount> {
@@ -68,26 +96,68 @@ async function resolveRecipient(deps: DropDeps, viewer: Viewer, login: string): 
   return account;
 }
 
-async function resolveDraft(deps: DropDeps, viewer: Viewer, input: unknown): Promise<ResolvedDraft> {
-  const { draft, token } = checkDraft(deps, input);
-  const recipient = await resolveRecipient(deps, viewer, draft.recipientLogin);
-  return { draft, token, recipient };
+/**
+ * Resolves every guest to their numeric account, in order. The same account twice is refused even when it
+ * arrives under two logins (an old name GitHub still redirects), since each account holds one slot.
+ */
+async function resolveGuests(deps: DropDeps, viewer: Viewer, logins: readonly string[]): Promise<GithubAccount[]> {
+  const guests: GithubAccount[] = [];
+  for (const login of logins) {
+    const account = await resolveRecipient(deps, viewer, login);
+    if (guests.some((guest) => guest.id === account.id)) {
+      const message = `@${login} is the same GitHub account as another guest.`;
+      throw new DropError("duplicate_recipient", message, { recipients: message });
+    }
+    guests.push(account);
+  }
+  return guests;
 }
 
 const lifetimeEnd = (now: Date) => new Date(Math.floor((now.getTime() + GIFT_LIFETIME_MS) / 1000) * 1000);
 
+/** Checks a draft, prices its budget and resolves its guests, for the review screen. */
 export async function previewDrop(deps: DropDeps, viewer: Viewer, input: unknown): Promise<DropPreview> {
-  const { draft, token, recipient } = await resolveDraft(deps, viewer, input);
+  const { draft, token } = checkDraft(deps, input);
+  const quote = await quoteBudget(deps.market, token, draft, draft.recipientLogins.length, wantsSimulatedStale(asRecord(input)));
+  const guests = (await resolveGuests(deps, viewer, draft.recipientLogins)).map(({ login, avatarUrl }) => ({ login, avatarUrl }));
+  const display = (units: bigint) => formatTokenAmount(units, token.decimals);
+  const { split } = quote;
   return {
     caption: draft.caption,
     templateId: draft.templateId,
     altText: draft.altText,
-    recipient: { login: recipient.login, avatarUrl: recipient.avatarUrl },
+    recipient: guests[0],
+    guests,
     token: { symbol: token.symbol, name: token.name, mint: token.mint, decimals: token.decimals, isTestToken: token.isTestToken },
-    units: draft.units.toString(),
-    amountDisplay: formatTokenAmount(draft.units, token.decimals),
+    amountMode: draft.amountMode,
+    requestedUsd: requestedUsdText(draft),
+    units: split.totalUnits.toString(),
+    amountDisplay: display(split.totalUnits),
+    shareUnits: split.shareUnits.toString(),
+    shareDisplay: display(split.shareUnits),
+    fundedUnits: split.fundedUnits.toString(),
+    fundedDisplay: display(split.fundedUnits),
+    remainderUnits: split.remainderUnits.toString(),
+    remainderDisplay: display(split.remainderUnits),
+    usd: quote.usd,
+    price: quote.price,
     expiresAt: lifetimeEnd(deps.now()).toISOString(),
   };
+}
+
+const requestedUsdText = (draft: ValidDraft): string | null => (draft.amountUsd === null ? null : toPlainString(draft.amountUsd));
+
+/**
+ * The exact split to fund. A token budget is the amount sent. A USD budget is turned into units again from a
+ * fresh price, and must give exactly the amount the sender reviewed; if the price moved, the sender reviews
+ * the new amount first, so the wallet never signs units that were not on screen.
+ */
+async function fundingQuote(deps: DropDeps, draft: ValidDraft, token: DropToken, simulate: boolean): Promise<BudgetQuote> {
+  const guests = draft.recipientLogins.length;
+  if (draft.amountMode === "tokens") return quoteBudget(undefined, token, draft, guests, false);
+  const quote = await quoteBudget(deps.market, token, draft, guests, simulate);
+  checkReviewedUnits(quote, draft.units, token);
+  return quote;
 }
 
 /** Builds the funding transaction for a reviewed draft and saves the gift as "funding". */
@@ -101,18 +171,22 @@ export async function createDrop(deps: DropDeps, viewer: Viewer, input: unknown)
     caption: draft.caption,
     templateId: draft.templateId,
     altText: draft.altText,
-    recipient: draft.recipientLogin.toLowerCase(),
+    recipients: draft.recipientLogins.map((login) => login.toLowerCase()).join(","),
     mint: token.mint,
-    units: draft.units.toString(),
+    amountMode: draft.amountMode,
+    units: draft.units?.toString() ?? "",
+    amountUsd: requestedUsdText(draft) ?? "",
     wallet: wallet.toBase58(),
   });
 
   const existing = await findOperationByKey(deps.db, key);
   if (existing) return replay(deps, existing, digest);
 
-  const recipient = await resolveRecipient(deps, viewer, draft.recipientLogin);
+  const { split } = await fundingQuote(deps, draft, token, wantsSimulatedStale(fields));
+  const guests = await resolveGuests(deps, viewer, draft.recipientLogins);
   if (wallet.equals(deps.approver.publicKey)) throw new DropError("invalid_input", "Use your own wallet.", { wallet: "Use your own wallet." });
-  await checkBalance(deps, wallet, token, draft.units);
+  // Only share × guests leaves the wallet; the remainder stays with the sender.
+  await checkBalance(deps, wallet, token, split.fundedUnits);
 
   const now = deps.now();
   const assetId = await upsertAsset(
@@ -133,9 +207,23 @@ export async function createDrop(deps: DropDeps, viewer: Viewer, input: unknown)
 
   const mint = new PublicKey(token.mint);
   const dropId = new Uint8Array(randomBytes(16));
-  const salt = new Uint8Array(randomBytes(32));
   const expiresAt = lifetimeEnd(now);
-  const rosterCommitment = singleGuestCommitment({ dropId, slot: 0, shareUnits: draft.units, salt, provider: "github", providerUserId: recipient.id });
+  // Each guest gets a slot in list order and a secret salt of their own, so the public chain reveals nobody.
+  const roster = guests.map((guest, slot) => ({
+    dropId,
+    slot,
+    shareUnits: split.shareUnits,
+    salt: new Uint8Array(randomBytes(32)),
+    provider: "github" as const,
+    providerUserId: guest.id,
+  }));
+  const commitment = rosterCommitment(roster);
+  const slotRow = (index: number) => ({
+    provider: "github" as const,
+    providerUserId: guests[index].id,
+    recipientLogin: guests[index].login,
+    saltHex: Buffer.from(roster[index].salt).toString("hex"),
+  });
   const drop = dropAddress(deps.programId, dropId);
 
   const { blockhash, lastValidBlockHeight } = await deps.chain.latestBlockhash();
@@ -145,10 +233,10 @@ export async function createDrop(deps: DropDeps, viewer: Viewer, input: unknown)
     approver: deps.approver.publicKey,
     mint,
     dropId,
-    shareUnits: draft.units,
-    slotCount: 1,
+    shareUnits: split.shareUnits,
+    slotCount: guests.length,
     expiresAt: BigInt(expiresAt.getTime() / 1000),
-    rosterCommitment,
+    rosterCommitment: commitment,
   });
   const built = buildUnsignedTransaction([instruction], wallet, blockhash);
 
@@ -168,14 +256,16 @@ export async function createDrop(deps: DropDeps, viewer: Viewer, input: unknown)
           senderIdentityId: viewer.identityId,
           funderWallet: wallet.toBase58(),
           approver: deps.approver.publicKey.toBase58(),
-          shareUnits: draft.units,
-          slotCount: 1,
-          rosterCommitmentHex: Buffer.from(rosterCommitment).toString("hex"),
+          shareUnits: split.shareUnits,
+          slotCount: guests.length,
+          rosterCommitmentHex: Buffer.from(commitment).toString("hex"),
           expiresAt,
           caption: draft.caption,
           templateId: draft.templateId,
           altText: draft.altText,
-          slot: { provider: "github", providerUserId: recipient.id, recipientLogin: recipient.login, saltHex: Buffer.from(salt).toString("hex") },
+          mode: guests.length > 1 ? "rain" : "single",
+          slot: slotRow(0),
+          additionalSlots: guests.slice(1).map((_, offset) => ({ index: offset + 1, ...slotRow(offset + 1) })),
         },
         now,
       );
@@ -204,7 +294,7 @@ export async function createDrop(deps: DropDeps, viewer: Viewer, input: unknown)
     throw error;
   }
 
-  return { operationId, publicId, transaction: built.transaction, units: draft.units.toString(), expiresAt: expiresAt.toISOString() };
+  return { operationId, publicId, transaction: built.transaction, units: split.fundedUnits.toString(), expiresAt: expiresAt.toISOString() };
 }
 
 async function checkBalance(deps: DropDeps, wallet: PublicKey, token: DropToken, units: bigint): Promise<void> {
@@ -231,7 +321,7 @@ async function replay(deps: DropDeps, op: OperationRecord, digest: string): Prom
     operationId: op.id,
     publicId: drop.publicId,
     transaction: unsignedTransactionFromMessage(op.messageBase64),
-    units: drop.shareUnits.toString(),
+    units: drop.fundedUnits.toString(),
     expiresAt: drop.expiresAt.toISOString(),
   };
 }

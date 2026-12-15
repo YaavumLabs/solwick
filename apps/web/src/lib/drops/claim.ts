@@ -9,6 +9,7 @@ import { buildUnsignedTransaction, unsignedTransactionFromMessage } from "../sol
 import { CLAIM_CUTOFF_MS, limitsOf, type DropDeps } from "./deps";
 import { DropError } from "./errors";
 import { isPublicId, parseWallet, requestDigest, scopedIdempotencyKey } from "./inputs";
+import { claimedCount, selectSlot } from "./slots";
 
 /**
  * Preparing a claim. The recipient must be signed in as the account the gift is bound to. The server
@@ -23,19 +24,25 @@ export interface PreparedClaim {
   readonly units: string;
 }
 
-const SLOT = 0;
 const DAY_MS = 86_400_000;
 
 const asRecord = (input: unknown): Record<string, unknown> =>
   input !== null && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
 
-/** Why this viewer cannot claim this gift now, or null if they can. Order matters for the message shown. */
-export function claimRefusal(drop: DropRecord, viewer: Viewer, now: Date): DropError | null {
+/**
+ * Why this viewer cannot claim this gift now, or null if they can. Order matters for the message shown.
+ *
+ * @param slotIndex  The slot an operation was prepared for. When given, it must be the viewer's own slot,
+ *   so the approver never co-signs a claim for someone else's place on the roster.
+ */
+export function claimRefusal(drop: DropRecord, viewer: Viewer, now: Date, slotIndex?: number): DropError | null {
   if (drop.state !== "funded") return new DropError("not_funded", "This gift is not funded yet.");
-  if (drop.slot.status === "claimed") return new DropError("already_claimed", "This gift was already claimed.");
-  if (viewer.provider !== drop.slot.provider || viewer.providerUserId !== drop.slot.providerUserId) {
-    return new DropError("wrong_account", "This gift belongs to a different account.");
+  if (claimedCount(drop) === drop.slots.length) return new DropError("already_claimed", "This gift was already claimed.");
+  const slot = selectSlot(drop, viewer);
+  if (!slot || (slotIndex !== undefined && slot.index !== slotIndex)) {
+    return new DropError("wrong_account", drop.slots.length > 1 ? "This gift is for a guest list you are not on." : "This gift belongs to a different account.");
   }
+  if (slot.status === "claimed") return new DropError("already_claimed", "You already claimed your share of this gift.");
   if (now.getTime() >= drop.expiresAt.getTime() - CLAIM_CUTOFF_MS) return new DropError("expired", "This gift has expired.");
   return null;
 }
@@ -65,7 +72,9 @@ export async function prepareClaim(deps: DropDeps, viewer: Viewer, publicId: str
 
   const drop = await findDropByPublicId(deps.db, publicId);
   if (!drop) throw new DropError("not_found", "There is no gift at this link.");
-  const digest = requestDigest({ kind: "claim", drop: drop.id, slot: SLOT, wallet: wallet.toBase58() });
+  // The server picks the slot from the signed-in account; anything the browser sends about slots is ignored.
+  const slotIndex = selectSlot(drop, viewer)?.index ?? 0;
+  const digest = requestDigest({ kind: "claim", drop: drop.id, slot: slotIndex, wallet: wallet.toBase58() });
 
   const existing = await findOperationByKey(deps.db, key);
   if (existing) return replay(existing, digest, drop);
@@ -76,7 +85,7 @@ export async function prepareClaim(deps: DropDeps, viewer: Viewer, publicId: str
   // The chain is the source of truth: check the slot there too before preparing anything.
   const account = await deps.chain.readDrop(new PublicKey(drop.dropAddress));
   if (!account) throw new DropError("not_funded", "This gift is not on chain yet.");
-  if (isSlotClaimed(account, SLOT)) throw new DropError("already_claimed", "This gift was already claimed.");
+  if (isSlotClaimed(account, slotIndex)) throw new DropError("already_claimed", "This gift was already claimed.");
   if (!account.approver.equals(deps.approver.publicKey)) throw new DropError("conflict", "This gift was created with a different approver key.");
 
   const { blockhash, lastValidBlockHeight } = await deps.chain.latestBlockhash();
@@ -87,7 +96,7 @@ export async function prepareClaim(deps: DropDeps, viewer: Viewer, publicId: str
     approver: deps.approver.publicKey,
     mint: new PublicKey(drop.asset.mint),
     dropId: Buffer.from(drop.dropIdHex, "hex"),
-    slot: SLOT,
+    slot: slotIndex,
   });
   const built = buildUnsignedTransaction([instruction], deps.approver.publicKey, blockhash);
   const operationId = randomBytes(16).toString("base64url");
@@ -101,7 +110,7 @@ export async function prepareClaim(deps: DropDeps, viewer: Viewer, publicId: str
         kind: "claim",
         identityId: viewer.identityId,
         dropId: drop.id,
-        slotIndex: SLOT,
+        slotIndex,
         wallet: wallet.toBase58(),
         requestDigest: digest,
         messageBase64: built.message,
