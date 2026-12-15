@@ -113,7 +113,7 @@ Tests (spec section 10):
 - [x] README: setup, tests, separate CoinGecko and Solana sections, honest limitations, credit for earlier Dots Pay work and what is new since 1 December.
 - [ ] Two to four screenshots or GIFs: split review, next person's claim, share-size warning, completed trail. The share-size warning is in `docs/screenshots/`; the rest need the live run.
 - [ ] Demo video of at most three minutes following spec section 12. Shot list: `docs/demo-script.md`.
-- [ ] Make the repository public after checking it contains no private Dots Pay code or keys. It is currently private.
+- [x] Make the repository public after checking it contains no private Dots Pay code or keys. Public since 15 Dec 2026, after a scan of all 10 branches and 30 commits found no secret files, keys or tokens.
 - [ ] Recheck the event page, then submit once to Consumer Apps.
 
 **Done when:** the submission is in and a fresh clone runs from the README alone.
