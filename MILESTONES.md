@@ -106,17 +106,23 @@ Tests (spec section 10):
 ### M5 · Hardening and submission
 **Target:** build frozen 16 December, 01:00. Submitted by 03:00. Hard deadline 05:29.
 
-- [ ] Refund screen and one expired test gift returned to its sender.
-- [ ] Operation recovery after a refresh or a closed wallet.
-- [ ] Small mobile screen, keyboard controls, reduced motion and status that does not rely on color.
-- [ ] Deploy the website. A judge can open a public test receipt without a wallet.
-- [ ] README: setup, tests, separate CoinGecko and Solana sections, honest limitations, credit for earlier Dots Pay work and what is new since 1 December.
-- [ ] Two to four screenshots or GIFs: split review, next person's claim, share-size warning, completed trail.
-- [ ] Demo video of at most three minutes following spec section 12.
+- [x] Refund screen and one expired test gift returned to its sender. The website's refund is tested on the simulated program; `pnpm smoke --refund` already refunded an expired gift on devnet; the live run through the website is check 7 in `docs/devnet-checks.md`.
+- [x] Operation recovery after a refresh or a closed wallet (`recovery.test.ts`).
+- [x] Small mobile screen, keyboard controls, reduced motion and status that does not rely on color.
+- [ ] Deploy the website. A judge can open a public test receipt without a wallet. Steps: `docs/deploy.md`; `next build` passes with production settings.
+- [x] README: setup, tests, separate CoinGecko and Solana sections, honest limitations, credit for earlier Dots Pay work and what is new since 1 December.
+- [ ] Two to four screenshots or GIFs: split review, next person's claim, share-size warning, completed trail. The share-size warning is in `docs/screenshots/`; the rest need the live run.
+- [ ] Demo video of at most three minutes following spec section 12. Shot list: `docs/demo-script.md`.
 - [ ] Make the repository public after checking it contains no private Dots Pay code or keys. It is currently private.
 - [ ] Recheck the event page, then submit once to Consumer Apps.
 
 **Done when:** the submission is in and a fresh clone runs from the README alone.
+
+**Found during M5:**
+
+- Gifts lasted a fixed seven days, so an expired gift could not be refunded on camera before the deadline. `GIFT_LIFETIME_MINUTES` now sets a short demo lifetime.
+- Keyless GitHub lookups allow 60 an hour, shared by everyone on the server. Logins are cached for ten minutes, and a cached answer is dropped once someone else signs in holding that login.
+- The first focus ring used the text colour, which vanishes around dark buttons. It now uses the foreground colour.
 
 ## After the hackathon
 

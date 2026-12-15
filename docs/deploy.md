@@ -9,7 +9,7 @@ These steps put the website online so a judge can open a public test receipt wit
 - A Vercel account.
 - A Postgres database. Neon (Vercel > Storage > Create > Neon) works. Any Postgres 14 or later does.
 - A GitHub account to own a second OAuth app, the one for the deployed site.
-- The approver keypair, `keys/approver.json`, with some devnet SOL on it. Its public key is recorded on every gift it approves, so use the same key everywhere you want those gifts to stay claimable.
+- The approver keypair, `keys/approver.json`, with some devnet SOL on it. Its public key is recorded on every gift it approves, so use the same key everywhere you want those gifts to stay claimable. Use a key made for this devnet demo only, never one that holds anything of value, and replace it if it is ever pasted somewhere it should not be.
 - Recommended: a CoinGecko Demo API key and a private devnet RPC URL. The public devnet RPC rate-limits quickly.
 
 ## 1. Choose the address
