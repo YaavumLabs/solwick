@@ -16,6 +16,13 @@ interface RemixDrawerProps {
 
 type Mode = "percent" | "amount";
 type Step = "edit" | "review";
+type KeepFields = { keepPercent: number } | { keepAmount: string };
+
+/** What the person reviewed, kept together so that signing sends exactly the request they saw. */
+interface Reviewed {
+  readonly preview: PassPreview;
+  readonly keep: KeepFields;
+}
 
 const DEFAULT_KEEP_PERCENT = 50;
 const SPLIT_DEBOUNCE_MS = 250;
@@ -44,12 +51,14 @@ export function RemixDrawer({ publicId, caption: initialCaption, amountDisplay, 
   const [caption, setCaption] = useState(initialCaption);
   const [recipient, setRecipient] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [preview, setPreview] = useState<PassPreview | null>(null);
+  const [reviewed, setReviewed] = useState<Reviewed | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sequence = useRef(0);
+  // Bumped by every edit, so a review answer that arrives after an edit is dropped instead of shown.
+  const reviewTicket = useRef(0);
   // One key per reviewed pass: retrying after closing the wallet reuses the same prepared transaction.
   const idempotencyKey = useRef<string | null>(null);
 
@@ -60,9 +69,9 @@ export function RemixDrawer({ publicId, caption: initialCaption, amountDisplay, 
     [],
   );
 
-  const keepFields = (): Record<string, unknown> => (mode === "percent" ? { keepPercent: percent } : { keepAmount: amountText.trim() });
+  const keepFields = (): KeepFields => (mode === "percent" ? { keepPercent: percent } : { keepAmount: amountText.trim() });
 
-  const requestSplit = (fields: Record<string, unknown>, delay: number) => {
+  const requestSplit = (fields: KeepFields, delay: number) => {
     if (timer.current) clearTimeout(timer.current);
     const ticket = ++sequence.current;
     setIsSplitLoading(true);
@@ -83,14 +92,16 @@ export function RemixDrawer({ publicId, caption: initialCaption, amountDisplay, 
   };
 
   const backToEdit = () => {
+    reviewTicket.current += 1;
     setStep("edit");
-    setPreview(null);
+    setReviewed(null);
     idempotencyKey.current = null;
   };
 
   const open = () => {
     setIsOpen(true);
     setMessage(null);
+    if (mode === "amount" && amountText.trim() === "") return;
     requestSplit(keepFields(), 0);
   };
 
@@ -115,16 +126,20 @@ export function RemixDrawer({ publicId, caption: initialCaption, amountDisplay, 
   };
 
   const review = async () => {
+    const ticket = ++reviewTicket.current;
+    const keep = keepFields();
     setIsBusy(true);
     setMessage(null);
     try {
-      const result = await postJson<PassPreview>(`/api/drops/${publicId}/pass/preview`, { ...keepFields(), caption, recipient });
-      setPreview(result);
+      const result = await postJson<PassPreview>(`/api/drops/${publicId}/pass/preview`, { ...keep, caption, recipient });
+      if (ticket !== reviewTicket.current) return;
+      setReviewed({ preview: result, keep });
       setSplit(result.split);
       setErrors({});
       idempotencyKey.current = newIdempotencyKey();
       setStep("review");
     } catch (error) {
+      if (ticket !== reviewTicket.current) return;
       if (error instanceof ApiCallError && error.body.fields) setErrors({ ...error.body.fields });
       setMessage(describeError(error));
     } finally {
@@ -133,12 +148,13 @@ export function RemixDrawer({ publicId, caption: initialCaption, amountDisplay, 
   };
 
   const send = async () => {
-    if (!publicKey || !signTransaction || !preview || !idempotencyKey.current) return;
+    if (!publicKey || !signTransaction || !reviewed || !idempotencyKey.current) return;
+    const { preview, keep } = reviewed;
     setIsBusy(true);
     setMessage(null);
     try {
       const prepared = await postJson<PreparedPass>(`/api/drops/${publicId}/pass`, {
-        ...keepFields(),
+        ...keep,
         caption: preview.caption,
         recipient: preview.recipient.login,
         wallet: publicKey.toBase58(),
@@ -160,6 +176,8 @@ export function RemixDrawer({ publicId, caption: initialCaption, amountDisplay, 
       setMessage(IN_FLIGHT);
       router.refresh();
     } catch (error) {
+      // A conflict means this request can no longer be used; a later try starts a new one.
+      if (error instanceof ApiCallError && error.body.code === "conflict") idempotencyKey.current = newIdempotencyKey();
       setMessage(describeError(error));
     } finally {
       setIsBusy(false);
@@ -175,6 +193,7 @@ export function RemixDrawer({ publicId, caption: initialCaption, amountDisplay, 
   }
 
   const canSign = Boolean(publicKey && signTransaction);
+  const preview = reviewed?.preview ?? null;
   const shownPercent = mode === "percent" ? percent : (split?.keepPercent ?? percent);
   return (
     <section aria-label="Keep some, pass the rest" className="flex flex-col gap-4 rounded-2xl border border-foreground/15 p-4">
@@ -198,6 +217,7 @@ export function RemixDrawer({ publicId, caption: initialCaption, amountDisplay, 
           value={shownPercent}
           onChange={(event) => onPercent(Number(event.currentTarget.value))}
           aria-valuetext={`Keep ${shownPercent} percent`}
+          disabled={isBusy}
           className="w-full accent-foreground"
         />
         <label htmlFor={amountId} className="text-sm">
@@ -212,6 +232,7 @@ export function RemixDrawer({ publicId, caption: initialCaption, amountDisplay, 
           onChange={(event) => onAmount(event.currentTarget.value)}
           aria-invalid={errors.keep ? true : undefined}
           aria-describedby={`${amountId}-split`}
+          disabled={isBusy}
           className="rounded-xl border border-foreground/15 bg-transparent px-3 py-2 font-mono text-sm"
         />
         <SplitSummary id={`${amountId}-split`} split={split} isLoading={isSplitLoading} error={errors.keep} />
@@ -230,6 +251,7 @@ export function RemixDrawer({ publicId, caption: initialCaption, amountDisplay, 
             backToEdit();
           }}
           aria-invalid={errors.caption ? true : undefined}
+          disabled={isBusy}
           className="rounded-xl border border-foreground/15 bg-transparent px-3 py-2 text-sm"
         />
         {errors.caption ? <p className="text-sm text-red-700 dark:text-red-300">{errors.caption}</p> : null}
@@ -251,6 +273,7 @@ export function RemixDrawer({ publicId, caption: initialCaption, amountDisplay, 
             backToEdit();
           }}
           aria-invalid={errors.recipient ? true : undefined}
+          disabled={isBusy}
           className="rounded-xl border border-foreground/15 bg-transparent px-3 py-2 text-sm"
         />
         {errors.recipient ? <p className="text-sm text-red-700 dark:text-red-300">{errors.recipient}</p> : null}

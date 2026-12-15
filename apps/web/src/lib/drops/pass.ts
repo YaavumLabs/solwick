@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { PublicKey } from "@solana/web3.js";
-import { parseGithubHandle } from "../auth/github";
+import { parseGithubHandle, type GithubAccount } from "../auth/github";
 import type { Viewer } from "../auth/session";
 import {
   findDropById,
@@ -9,6 +9,7 @@ import {
   insertDrop,
   insertOperation,
   type DropRecord,
+  type NewDrop,
   type OperationRecord,
 } from "../db/drop-store";
 import { isUniqueViolation } from "../db/types";
@@ -16,7 +17,7 @@ import { canPassAtDepth, isSlotClaimed } from "../solana/codec";
 import { associatedTokenAddress, claimAndPassInstruction, dropAddress } from "../solana/instructions";
 import { buildUnsignedTransaction, unsignedTransactionFromMessage } from "../solana/transactions";
 import { formatTokenAmount } from "./amount";
-import { claimBudgetRefusal, claimRefusal, inFlightRefusal } from "./claim";
+import { claimBudgetRefusal, claimRefusal, inFlightRefusal, viewerSlotIndex, wrongAccount } from "./claim";
 import { singleGuestCommitment } from "./commitment";
 import { checkCaption } from "./compose";
 import { lifetimeEnd, resolveRecipient } from "./create";
@@ -69,7 +70,8 @@ interface PassInput {
   readonly split: PassSplit;
 }
 
-const SLOT = 0;
+/** A passed-on gift has one guest, in slot 0. The slot being passed from comes from viewerSlotIndex, as for a claim. */
+const CHILD_SLOT = 0;
 const DEPTH_REACHED = "This gift has been passed on as many times as allowed. Keep it instead.";
 
 const asRecord = (input: unknown): Record<string, unknown> =>
@@ -147,6 +149,58 @@ export async function previewPass(deps: DropDeps, viewer: Viewer, publicId: stri
   };
 }
 
+/** The chain is the source of truth: check the slot, the approver, the depth and the share there before preparing anything. */
+async function checkPassableOnChain(deps: DropDeps, drop: DropRecord, slot: number): Promise<void> {
+  const account = await deps.chain.readDrop(new PublicKey(drop.dropAddress));
+  if (!account) throw new DropError("not_funded", "This gift is not on chain yet.");
+  if (isSlotClaimed(account, slot)) throw new DropError("already_claimed", "This gift was already claimed.");
+  if (!account.approver.equals(deps.approver.publicKey)) throw new DropError("conflict", "This gift was created with a different approver key.");
+  if (!canPassAtDepth(account.depth)) throw new DropError("max_depth", DEPTH_REACHED);
+  if (account.shareUnits !== drop.shareUnits) throw new DropError("conflict", "This gift on chain does not match the one saved.");
+}
+
+/** The new one-guest gift: its on-chain id, address, expiry and roster commitment, fixed before the transaction is built. */
+interface ChildPlan {
+  readonly dropId: Uint8Array;
+  readonly address: PublicKey;
+  readonly salt: Uint8Array;
+  readonly expiresAt: Date;
+  readonly rosterCommitment: Uint8Array;
+}
+
+function planChild(deps: DropDeps, recipient: GithubAccount, passUnits: bigint, now: Date): ChildPlan {
+  const dropId = new Uint8Array(randomBytes(16));
+  const salt = new Uint8Array(randomBytes(32));
+  const rosterCommitment = singleGuestCommitment({ dropId, slot: CHILD_SLOT, shareUnits: passUnits, salt, provider: "github", providerUserId: recipient.id });
+  return { dropId, address: dropAddress(deps.programId, dropId), salt, expiresAt: lifetimeEnd(now), rosterCommitment };
+}
+
+function childRecord(deps: DropDeps, drop: DropRecord, viewer: Viewer, wallet: PublicKey, plan: ChildPlan, pass: PassInput, recipient: GithubAccount): NewDrop {
+  const mint = new PublicKey(drop.asset.mint);
+  return {
+    parentDropId: drop.id,
+    depth: drop.depth + 1,
+    publicId: randomBytes(16).toString("base64url"),
+    dropIdHex: Buffer.from(plan.dropId).toString("hex"),
+    programId: deps.programId.toBase58(),
+    dropAddress: plan.address.toBase58(),
+    vaultAddress: associatedTokenAddress(mint, plan.address).toBase58(),
+    assetId: drop.asset.id,
+    senderIdentityId: viewer.identityId,
+    // The program records the person passing it on as the new gift's funder, so an expiry refunds them.
+    funderWallet: wallet.toBase58(),
+    approver: deps.approver.publicKey.toBase58(),
+    shareUnits: pass.split.passUnits,
+    slotCount: 1,
+    rosterCommitmentHex: Buffer.from(plan.rosterCommitment).toString("hex"),
+    expiresAt: plan.expiresAt,
+    caption: pass.caption,
+    templateId: drop.templateId,
+    altText: childAltText(drop, pass.caption),
+    slot: { provider: "github", providerUserId: recipient.id, recipientLogin: recipient.login, saltHex: Buffer.from(plan.salt).toString("hex") },
+  };
+}
+
 /** Builds the `claim_and_pass` transaction and saves the new gift as "funding" until the chain confirms it. */
 export async function preparePass(deps: DropDeps, viewer: Viewer, publicId: string, input: unknown): Promise<PreparedPass> {
   if (!isPublicId(publicId)) throw new DropError("not_found", "There is no gift at this link.");
@@ -157,15 +211,17 @@ export async function preparePass(deps: DropDeps, viewer: Viewer, publicId: stri
 
   const drop = await findDropByPublicId(deps.db, publicId);
   if (!drop) throw new DropError("not_found", "There is no gift at this link.");
-  const { caption, recipientLogin, split } = checkPassInput(drop, fields);
+  const pass = checkPassInput(drop, fields);
+  const slot = viewerSlotIndex(drop, viewer);
   const digest = requestDigest({
     kind: "pass",
     drop: drop.id,
-    slot: SLOT,
+    // A viewer with no slot here is refused below; their request never gets that far.
+    slot: slot ?? "none",
     wallet: wallet.toBase58(),
-    keep: split.keepUnits.toString(),
-    caption,
-    recipient: recipientLogin.toLowerCase(),
+    keep: pass.split.keepUnits.toString(),
+    caption: pass.caption,
+    recipient: pass.recipientLogin.toLowerCase(),
   });
 
   const existing = await findOperationByKey(deps.db, key);
@@ -173,76 +229,32 @@ export async function preparePass(deps: DropDeps, viewer: Viewer, publicId: stri
 
   const refusal = passRefusal(drop, viewer, deps.now()) ?? (await inFlightRefusal(deps, drop, viewer)) ?? (await claimBudgetRefusal(deps, viewer));
   if (refusal) throw refusal;
-  const recipient = await resolveRecipient(deps, viewer, recipientLogin);
-
-  // The chain is the source of truth: check the slot and the depth there before preparing anything.
-  const account = await deps.chain.readDrop(new PublicKey(drop.dropAddress));
-  if (!account) throw new DropError("not_funded", "This gift is not on chain yet.");
-  if (isSlotClaimed(account, SLOT)) throw new DropError("already_claimed", "This gift was already claimed.");
-  if (!account.approver.equals(deps.approver.publicKey)) throw new DropError("conflict", "This gift was created with a different approver key.");
-  if (!canPassAtDepth(account.depth)) throw new DropError("max_depth", DEPTH_REACHED);
-  if (account.shareUnits !== drop.shareUnits) throw new DropError("conflict", "This gift on chain does not match the one saved.");
+  if (slot === null) throw wrongAccount();
+  const recipient = await resolveRecipient(deps, viewer, pass.recipientLogin);
+  await checkPassableOnChain(deps, drop, slot);
 
   const now = deps.now();
-  const mint = new PublicKey(drop.asset.mint);
-  const childDropId = new Uint8Array(randomBytes(16));
-  const salt = new Uint8Array(randomBytes(32));
-  const expiresAt = lifetimeEnd(now);
-  const rosterCommitment = singleGuestCommitment({
-    dropId: childDropId,
-    slot: 0,
-    shareUnits: split.passUnits,
-    salt,
-    provider: "github",
-    providerUserId: recipient.id,
-  });
-  const child = dropAddress(deps.programId, childDropId);
-
+  const plan = planChild(deps, recipient, pass.split.passUnits, now);
   const { blockhash, lastValidBlockHeight } = await deps.chain.latestBlockhash();
   const instruction = claimAndPassInstruction({
     programId: deps.programId,
     payer: deps.approver.publicKey,
     recipient: wallet,
     approver: deps.approver.publicKey,
-    mint,
+    mint: new PublicKey(drop.asset.mint),
     parentDropId: Buffer.from(drop.dropIdHex, "hex"),
-    slot: SLOT,
-    keepUnits: split.keepUnits,
-    childDropId,
-    childExpiresAt: BigInt(expiresAt.getTime() / 1000),
-    childRosterCommitment: rosterCommitment,
+    slot,
+    keepUnits: pass.split.keepUnits,
+    childDropId: plan.dropId,
+    childExpiresAt: BigInt(plan.expiresAt.getTime() / 1000),
+    childRosterCommitment: plan.rosterCommitment,
   });
   const built = buildUnsignedTransaction([instruction], deps.approver.publicKey, blockhash);
   const operationId = randomBytes(16).toString("base64url");
 
   try {
     await deps.db.transaction(async (tx) => {
-      const childId = await insertDrop(
-        tx,
-        {
-          parentDropId: drop.id,
-          depth: drop.depth + 1,
-          publicId: randomBytes(16).toString("base64url"),
-          dropIdHex: Buffer.from(childDropId).toString("hex"),
-          programId: deps.programId.toBase58(),
-          dropAddress: child.toBase58(),
-          vaultAddress: associatedTokenAddress(mint, child).toBase58(),
-          assetId: drop.asset.id,
-          senderIdentityId: viewer.identityId,
-          // The program records the person passing it on as the new gift's funder, so an expiry refunds them.
-          funderWallet: wallet.toBase58(),
-          approver: deps.approver.publicKey.toBase58(),
-          shareUnits: split.passUnits,
-          slotCount: 1,
-          rosterCommitmentHex: Buffer.from(rosterCommitment).toString("hex"),
-          expiresAt,
-          caption,
-          templateId: drop.templateId,
-          altText: childAltText(drop, caption),
-          slot: { provider: "github", providerUserId: recipient.id, recipientLogin: recipient.login, saltHex: Buffer.from(salt).toString("hex") },
-        },
-        now,
-      );
+      const childId = await insertDrop(tx, childRecord(deps, drop, viewer, wallet, plan, pass, recipient), now);
       await insertOperation(
         tx,
         {
@@ -252,7 +264,7 @@ export async function preparePass(deps: DropDeps, viewer: Viewer, publicId: stri
           identityId: viewer.identityId,
           dropId: drop.id,
           childDropId: childId,
-          slotIndex: SLOT,
+          slotIndex: slot,
           wallet: wallet.toBase58(),
           requestDigest: digest,
           messageBase64: built.message,
@@ -269,7 +281,7 @@ export async function preparePass(deps: DropDeps, viewer: Viewer, publicId: stri
     throw error;
   }
 
-  return { operationId, transaction: built.transaction, keepUnits: split.keepUnits.toString(), passUnits: split.passUnits.toString() };
+  return { operationId, transaction: built.transaction, keepUnits: pass.split.keepUnits.toString(), passUnits: pass.split.passUnits.toString() };
 }
 
 /** A repeated request returns the transaction it prepared the first time; a different one is refused. */

@@ -3,6 +3,7 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import { createTestDatabase, type TestDatabase } from "../../test-support/pglite";
 import { upsertVerifiedIdentity } from "./auth-store";
 import { applySchema } from "./schema";
+import { isUniqueViolation } from "./types";
 import {
   countClaimsSince,
   findDropById,
@@ -235,6 +236,22 @@ describe("passing a gift on", () => {
     assert.equal(await hasOpenOperationFor(db, parent, recipientId), true);
     assert.equal(await hasOpenOperationFor(db, parent, senderId), false);
     assert.equal(await countClaimsSince(db, recipientId, new Date(now.getTime() - 1)), 1);
+  });
+
+  it("lets only one claim or pass of a slot be co-signed at a time, and frees the slot when it settles", async () => {
+    const parent = await insertDrop(db, newDrop(), now);
+    const child = await insertDrop(db, childDrop(parent), now);
+    const pass = newOperation(parent, { id: "a".repeat(32), idempotencyKey: "ka".repeat(16), kind: "pass", slotIndex: 0, identityId: recipientId, childDropId: child });
+    const claim = newOperation(parent, { id: "b".repeat(32), idempotencyKey: "kb".repeat(16), kind: "claim", slotIndex: 0, identityId: recipientId });
+    const retry = newOperation(parent, { id: "c".repeat(32), idempotencyKey: "kc".repeat(16), kind: "claim", slotIndex: 0, identityId: recipientId });
+    for (const op of [pass, claim, retry]) await insertOperation(db, op, now);
+
+    assert.equal(await reserveCosign(db, pass.id, now), true);
+    await assert.rejects(reserveCosign(db, claim.id, now), isUniqueViolation, "a second operation on the same slot cannot be co-signed while the first is in flight");
+    assert.equal((await findOperation(db, claim.id))?.state, "prepared");
+
+    await markOperationFailed(db, pass.id, "The transaction failed on chain.", now);
+    assert.equal(await reserveCosign(db, retry.id, now), true, "once the first has settled, another may go");
   });
 
   it("records a slot's split once and reads it back exactly", async () => {

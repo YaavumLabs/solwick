@@ -412,6 +412,11 @@ export async function findOperationByKey(db: Queryable, idempotencyKey: string):
 }
 
 /** Claims the right to co-sign a prepared operation. Only one caller ever gets true. */
+/**
+ * Reserves the approver's signature for one operation: true once, false if it was already taken. For a
+ * claim or pass it throws a unique violation while another operation on the same slot is in flight
+ * (operation_slot_in_flight_idx), so two tabs can never both get a co-signed transaction for one slot.
+ */
 export async function reserveCosign(db: Queryable, id: string, now: Date): Promise<boolean> {
   const { rows } = await db.query<{ id: string }>(
     "UPDATE operation SET state = 'cosigning', updated_at = $2 WHERE id = $1 AND state = 'prepared' RETURNING id",

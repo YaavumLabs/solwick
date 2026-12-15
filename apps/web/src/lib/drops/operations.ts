@@ -17,10 +17,11 @@ import {
   type OperationRecord,
   type OperationState,
 } from "../db/drop-store";
+import { isUniqueViolation } from "../db/types";
 import { ChainSendError, ChainUnavailableError, type ConfirmOutcome } from "../solana/chain";
 import { isSlotClaimed, type MemeDropAccount } from "../solana/codec";
 import { TransactionMismatchError, cosign, signatureOf, verifySignedTransaction } from "../solana/transactions";
-import { claimBudgetRefusal, claimRefusal, inFlightRefusal } from "./claim";
+import { claimBudgetRefusal, claimRefusal, inFlightConflict, inFlightRefusal } from "./claim";
 import type { DropDeps } from "./deps";
 import { DropError, chainRefusalReason } from "./errors";
 import { isOperationId, isPublicId } from "./inputs";
@@ -84,6 +85,20 @@ async function load(deps: DropDeps, viewer: Viewer, operationId: string): Promis
   return ctx;
 }
 
+/**
+ * Takes the approver's one signature for this operation. The database refuses it while another claim or
+ * pass of the same slot is on its way (two tabs racing past the in-flight check), so only one of them
+ * is ever co-signed and sent.
+ */
+async function reserveSlotCosign(deps: DropDeps, operationId: string): Promise<boolean> {
+  try {
+    return await reserveCosign(deps.db, operationId, deps.now());
+  } catch (error) {
+    if (isUniqueViolation(error)) throw inFlightConflict();
+    throw error;
+  }
+}
+
 /** The same checks as when the claim or pass was prepared, run again just before the approver co-signs. */
 async function cosignRefusal(deps: DropDeps, viewer: Viewer, ctx: Context): Promise<DropError | null> {
   const now = deps.now();
@@ -109,7 +124,7 @@ export async function submitOperation(deps: DropDeps, viewer: Viewer, operationI
   if (cosigned) {
     const refusal = await cosignRefusal(deps, viewer, ctx);
     if (refusal) throw refusal;
-    if (!(await reserveCosign(deps.db, op.id, deps.now()))) return refresh(deps, ctx);
+    if (!(await reserveSlotCosign(deps, op.id))) return refresh(deps, ctx);
   }
 
   let raw: Uint8Array;
@@ -218,6 +233,8 @@ async function settle(deps: DropDeps, ctx: Context, outcome: ConfirmOutcome): Pr
     return toView(ctx, { state: "failed", failureReason: problem });
   }
 
+  // The chain has confirmed all of this, so each write is idempotent: a false return only means another
+  // settle (a second tab or a page visit) recorded it first.
   await deps.db.transaction(async (tx) => {
     if (op.kind === "fund") await markDropFunded(tx, drop.id, signature, now);
     else await markSlotClaimed(tx, { dropId: drop.id, slotIndex: op.slotIndex ?? 0, wallet: op.wallet, identityId: op.identityId, signature }, now);

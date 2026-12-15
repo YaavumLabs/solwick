@@ -149,6 +149,7 @@ ALTER TABLE operation ADD CONSTRAINT operation_kind_check CHECK (kind IN ('fund'
 ALTER TABLE operation DROP CONSTRAINT IF EXISTS operation_child_check;
 ALTER TABLE operation ADD CONSTRAINT operation_child_check CHECK ((kind = 'pass') = (child_drop_id IS NOT NULL));
 CREATE INDEX IF NOT EXISTS operation_child_idx ON operation (child_drop_id);
+CREATE UNIQUE INDEX IF NOT EXISTS operation_slot_in_flight_idx ON operation (drop_id, slot_index) WHERE kind IN ('claim', 'pass') AND state IN ('cosigning', 'submitted');
 `;
 
 /** Runs the statements one at a time, since a prepared query may hold only one. */

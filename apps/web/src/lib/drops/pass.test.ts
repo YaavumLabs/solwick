@@ -6,6 +6,7 @@ import { findDropByPublicId, findHandoffForSlot } from "../db/drop-store";
 import { claimAndPassInstruction, dropAddress, refundExpiredInstruction } from "../solana/instructions";
 import { prepareClaim } from "./claim";
 import { createDrop } from "./create";
+import { DropError } from "./errors";
 import { readOperation, reconcileDrop, submitOperation } from "./operations";
 import { preparePass, previewPass } from "./pass";
 import { getGiftView } from "./view";
@@ -300,6 +301,35 @@ describe("passing a gift on", () => {
     assert.equal((await getGiftView(h.db, first, viewer, h.clock))?.pendingTransfer, false);
     await rejectsWith(submitOperation(h.deps, viewer, pass.operationId, h.signWith(pass.transaction, h.wallet("creator"))), "already_claimed");
     assert.equal(h.chain.balanceOf(h.wallet("creator").publicKey), tokens(10_000_000n));
+  });
+
+  it("when two tabs send a claim and a pass at the same moment, only one is ever co-signed", async () => {
+    const first = await h.fundGift("creator", "10000000");
+    const viewer = await h.viewer("creator");
+    const claim = await prepareClaim(h.deps, viewer, first, { wallet: h.wallet("creator").publicKey.toBase58(), idempotencyKey: "claim-key-tabs-000001" });
+    const pass = await prepare("creator", first, {}, "pass-key-tabs-0000001");
+    const sends: number[] = [];
+    const sendRaw = h.chain.sendRaw;
+    h.chain.sendRaw = async (raw) => {
+      sends.push(raw.length);
+      return sendRaw.call(h.chain, raw);
+    };
+
+    h.chain.slowConfirm = true;
+    let results: PromiseSettledResult<unknown>[];
+    try {
+      results = await Promise.allSettled([
+        submitOperation(h.deps, viewer, claim.operationId, h.signWith(claim.transaction, h.wallet("creator"))),
+        submitOperation(h.deps, viewer, pass.operationId, h.signWith(pass.transaction, h.wallet("creator"))),
+      ]);
+    } finally {
+      h.chain.sendRaw = sendRaw;
+    }
+
+    assert.equal(sends.length, 1, "the approver signed and sent exactly one transaction");
+    assert.deepEqual(results.map((result) => result.status).sort(), ["fulfilled", "rejected"]);
+    const refused = results.find((result) => result.status === "rejected");
+    assert.equal(refused?.status === "rejected" && refused.reason instanceof DropError ? refused.reason.code : null, "conflict");
   });
 
   it("if both transfers reach the network, the program pays only one of them", async () => {
