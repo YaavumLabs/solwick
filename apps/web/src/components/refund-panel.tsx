@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { announce } from "@/components/announcer";
 import { describeError, newIdempotencyKey, postJson, waitForOperation } from "@/lib/client/api";
 import type { OperationView } from "@/lib/drops/operations";
 
@@ -29,6 +30,7 @@ export function RefundPanel({ publicId, amountDisplay, symbol }: RefundPanelProp
       const view = started.state === "submitted" || started.state === "cosigning" ? await waitForOperation(started.id) : started;
       if (view.state === "confirmed") {
         setMessage("Refunded.");
+        announce(`Refunded ${amountDisplay} ${symbol} to the wallet that funded this gift.`);
         router.refresh();
         return;
       }
@@ -44,9 +46,9 @@ export function RefundPanel({ publicId, amountDisplay, symbol }: RefundPanelProp
     <div className="flex flex-col gap-3">
       <button
         type="button"
-        onClick={refund}
-        disabled={isBusy}
-        className="self-start rounded-xl bg-foreground px-5 py-3 font-semibold text-background focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground disabled:opacity-40"
+        onClick={isBusy ? undefined : refund}
+        aria-disabled={isBusy || undefined}
+        className="self-start rounded-xl bg-foreground px-5 py-3 font-semibold text-background focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground aria-disabled:opacity-40"
       >
         {isBusy ? "Refunding…" : `Refund unclaimed ${amountDisplay} ${symbol}`}
       </button>

@@ -31,7 +31,15 @@ export default function SharePage({ params }: PageProps<"/drops/[publicId]">) {
 async function Share({ params }: { params: Promise<{ publicId: string }> }) {
   const { publicId } = await params;
   const viewer = await currentViewer();
-  if (!viewer) return <SignInButton returnTo={`/drops/${publicId}`} label="Sign in to see your gift" />;
+  if (!viewer) {
+    return (
+      <section className="flex flex-col gap-3">
+        <h1 className="text-2xl font-semibold">Your gift</h1>
+        <p className="text-sm text-foreground/70">Sign in with the GitHub account that sent this gift to see its link and who has claimed it.</p>
+        <SignInButton returnTo={`/drops/${publicId}`} label="Sign in to see your gift" />
+      </section>
+    );
+  }
   await settlePendingTransactions(publicId);
   const gift = await getGiftView(getDatabase(), publicId, viewer, new Date());
   if (!gift || gift.viewer !== "sender") notFound();
@@ -59,7 +67,7 @@ async function Share({ params }: { params: Promise<{ publicId: string }> }) {
         </h1>
         {gift.fundingSignature ? (
           <a href={explorerTxUrl(gift.fundingSignature)} target="_blank" rel="noopener noreferrer" className="text-sm underline underline-offset-4">
-            View the funding on the Solana explorer
+            View the funding on the Solana explorer<span className="sr-only"> (opens in a new tab)</span>
           </a>
         ) : null}
       </header>
@@ -67,7 +75,7 @@ async function Share({ params }: { params: Promise<{ publicId: string }> }) {
       <CopyLink url={url} />
       {/* The QR code is drawn by the qrcode library from this site's own URL, then shown as an image. */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src={`data:image/svg+xml;utf8,${encodeURIComponent(qr)}`} alt={`QR code for ${url}`} width={240} height={240} className="self-center rounded-xl bg-white p-2" />
+      <img src={`data:image/svg+xml;utf8,${encodeURIComponent(qr)}`} alt="QR code that opens the gift link above" width={240} height={240} className="self-center rounded-xl bg-white p-2" />
       {gift.guestCount > 1 && gift.guests ? <GuestStatus guests={gift.guests} claimedCount={gift.claimedCount} /> : null}
       <p className="text-sm text-foreground/70">
         {gift.status === "claimed"

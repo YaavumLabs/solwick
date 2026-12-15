@@ -110,6 +110,10 @@ export function EditStep(props: EditStepProps) {
         if (!isBusy) onReview(check.mode);
       }}
     >
+      {/* Where focus lands when the sender comes back from the review to edit. */}
+      <h2 tabIndex={-1} data-step-focus className="sr-only">
+        Edit your gift
+      </h2>
       {demoControls ? <SimulatedStaleControl checked={simulateChecked} onChange={onSimulateChange} /> : null}
       {price.state.kind === "loaded" && price.state.price.simulated ? <SimulatedBanner /> : null}
 
@@ -225,7 +229,6 @@ export function EditStep(props: EditStepProps) {
 
       <button
         type="submit"
-        data-step-focus
         aria-disabled={isBusy || undefined}
         className="min-h-11 rounded-xl bg-foreground px-5 py-3 font-semibold text-background aria-disabled:opacity-40"
       >

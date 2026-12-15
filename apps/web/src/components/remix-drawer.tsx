@@ -3,6 +3,8 @@
 import { useWallet } from "@solana/wallet-adapter-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
+import { announce } from "@/components/announcer";
+import { useDebouncedValue } from "@/components/use-debounced-value";
 import { ApiCallError, describeError, newIdempotencyKey, postJson, signServerTransaction, waitForOperation } from "@/lib/client/api";
 import type { OperationView } from "@/lib/drops/operations";
 import type { PassPreview, PassSplitView, PreparedPass } from "@/lib/drops/pass";
@@ -26,6 +28,8 @@ interface Reviewed {
 
 const DEFAULT_KEEP_PERCENT = 50;
 const SPLIT_DEBOUNCE_MS = 250;
+/** The split is spoken once the slider or amount settles, not after every step. */
+const ANNOUNCE_DELAY_MS = 1_000;
 const IN_FLIGHT = "We're checking the transfer. You don't need to send again.";
 
 /**
@@ -40,6 +44,8 @@ export function RemixDrawer({ publicId, caption: initialCaption, amountDisplay, 
   const amountId = useId();
   const captionId = useId();
   const recipientId = useId();
+  const panelId = useId();
+  const walletHintId = useId();
 
   const [isOpen, setIsOpen] = useState(false);
   const [step, setStep] = useState<Step>("edit");
@@ -61,6 +67,20 @@ export function RemixDrawer({ publicId, caption: initialCaption, amountDisplay, 
   const reviewTicket = useRef(0);
   // One key per reviewed pass: retrying after closing the wallet reuses the same prepared transaction.
   const idempotencyKey = useRef<string | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const reviewRef = useRef<HTMLDivElement>(null);
+  // Where focus goes after the next render: the heading when the drawer opens, the button when it closes,
+  // and the summary when the review appears. Otherwise focus would fall back to the top of the page.
+  const pendingFocus = useRef<"heading" | "trigger" | "review" | null>(null);
+
+  useEffect(() => {
+    const target = pendingFocus.current;
+    if (!target) return;
+    pendingFocus.current = null;
+    const element = target === "heading" ? headingRef.current : target === "trigger" ? triggerRef.current : reviewRef.current;
+    element?.focus();
+  });
 
   useEffect(
     () => () => {
@@ -99,10 +119,16 @@ export function RemixDrawer({ publicId, caption: initialCaption, amountDisplay, 
   };
 
   const open = () => {
+    pendingFocus.current = "heading";
     setIsOpen(true);
     setMessage(null);
     if (mode === "amount" && amountText.trim() === "") return;
     requestSplit(keepFields(), 0);
+  };
+
+  const close = () => {
+    pendingFocus.current = "trigger";
+    setIsOpen(false);
   };
 
   const onPercent = (value: number) => {
@@ -137,6 +163,7 @@ export function RemixDrawer({ publicId, caption: initialCaption, amountDisplay, 
       setSplit(result.split);
       setErrors({});
       idempotencyKey.current = newIdempotencyKey();
+      pendingFocus.current = "review";
       setStep("review");
     } catch (error) {
       if (ticket !== reviewTicket.current) return;
@@ -165,6 +192,7 @@ export function RemixDrawer({ publicId, caption: initialCaption, amountDisplay, 
       const submitted = await postJson<OperationView>(`/api/operations/${prepared.operationId}/submit`, { transaction: signed });
       const view = submitted.state === "submitted" || submitted.state === "cosigning" ? await waitForOperation(prepared.operationId) : submitted;
       if (view.state === "confirmed" && view.childPublicId) {
+        announce("Passed on. Opening the link for the new gift.");
         router.push(`/drops/${view.childPublicId}`);
         return;
       }
@@ -184,142 +212,171 @@ export function RemixDrawer({ publicId, caption: initialCaption, amountDisplay, 
     }
   };
 
-  if (!isOpen) {
-    return (
-      <button type="button" onClick={open} className="self-start rounded-xl border border-foreground/20 px-5 py-3 font-semibold">
-        Keep some, pass the rest
-      </button>
-    );
-  }
-
   const canSign = Boolean(publicKey && signTransaction);
   const preview = reviewed?.preview ?? null;
   const shownPercent = mode === "percent" ? percent : (split?.keepPercent ?? percent);
+  const cannotReview = isBusy || isSplitLoading || !split;
+  const cannotSend = !canSign || isBusy;
+  const splitSpeech = errors.keep ?? (split ? `You keep ${split.keepDisplay} ${split.symbol}. The next person gets ${split.passDisplay} ${split.symbol}.` : "");
+  const spokenSplit = useDebouncedValue(isOpen ? splitSpeech : "", ANNOUNCE_DELAY_MS);
   return (
-    <section aria-label="Keep some, pass the rest" className="flex flex-col gap-4 rounded-2xl border border-foreground/15 p-4">
-      <div className="flex items-baseline justify-between gap-3">
-        <h3 className="font-semibold">Keep some, pass the rest</h3>
-        <button type="button" onClick={() => setIsOpen(false)} className="text-sm underline underline-offset-4">
-          Close
-        </button>
-      </div>
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-expanded={isOpen}
+        aria-controls={isOpen ? panelId : undefined}
+        onClick={isOpen ? close : open}
+        className="self-start rounded-xl border border-foreground/20 px-5 py-3 font-semibold"
+      >
+        Keep some, pass the rest
+      </button>
+      {isOpen ? (
+        <section id={panelId} aria-labelledby={`${panelId}-title`} className="flex flex-col gap-4 rounded-2xl border border-foreground/15 p-4">
+          <div className="flex items-baseline justify-between gap-3">
+            <h3 id={`${panelId}-title`} ref={headingRef} tabIndex={-1} className="font-semibold focus:outline-none">
+              Keep some, pass the rest
+            </h3>
+            <button type="button" onClick={close} className="text-sm underline underline-offset-4">
+              Close
+            </button>
+          </div>
 
-      <div className="flex flex-col gap-2">
-        <label htmlFor={sliderId} className="text-sm font-medium">
-          How much of your {amountDisplay} {symbol} to keep
-        </label>
-        <input
-          id={sliderId}
-          type="range"
-          min={0}
-          max={99}
-          step={1}
-          value={shownPercent}
-          onChange={(event) => onPercent(Number(event.currentTarget.value))}
-          aria-valuetext={`Keep ${shownPercent} percent`}
-          disabled={isBusy}
-          className="w-full accent-foreground"
-        />
-        <label htmlFor={amountId} className="text-sm">
-          Or type the exact amount to keep
-        </label>
-        <input
-          id={amountId}
-          inputMode="decimal"
-          autoComplete="off"
-          value={amountText}
-          placeholder={split ? split.keepDisplay : "0"}
-          onChange={(event) => onAmount(event.currentTarget.value)}
-          aria-invalid={errors.keep ? true : undefined}
-          aria-describedby={`${amountId}-split`}
-          disabled={isBusy}
-          className="rounded-xl border border-foreground/15 bg-transparent px-3 py-2 font-mono text-sm"
-        />
-        <SplitSummary id={`${amountId}-split`} split={split} isLoading={isSplitLoading} error={errors.keep} />
-      </div>
+          <div className="flex flex-col gap-2">
+            <label htmlFor={sliderId} className="text-sm font-medium">
+              How much of your {amountDisplay} {symbol} to keep
+            </label>
+            <input
+              id={sliderId}
+              type="range"
+              min={0}
+              max={99}
+              step={1}
+              value={shownPercent}
+              onChange={(event) => onPercent(Number(event.currentTarget.value))}
+              aria-valuetext={`Keep ${shownPercent} percent`}
+              disabled={isBusy}
+              className="w-full accent-foreground"
+            />
+            <label htmlFor={amountId} className="text-sm">
+              Or type the exact amount to keep
+            </label>
+            <input
+              id={amountId}
+              inputMode="decimal"
+              autoComplete="off"
+              value={amountText}
+              placeholder={split ? split.keepDisplay : "0"}
+              onChange={(event) => onAmount(event.currentTarget.value)}
+              aria-invalid={errors.keep ? true : undefined}
+              aria-describedby={`${amountId}-split`}
+              disabled={isBusy}
+              className="rounded-xl border border-foreground/50 bg-transparent px-3 py-2 font-mono text-sm"
+            />
+            <SplitSummary id={`${amountId}-split`} split={split} isLoading={isSplitLoading} error={errors.keep} />
+            <p aria-live="polite" className="sr-only">
+              {spokenSplit}
+            </p>
+          </div>
 
-      <div className="flex flex-col gap-1">
-        <label htmlFor={captionId} className="text-sm font-medium">
-          Your caption for the next person
-        </label>
-        <input
-          id={captionId}
-          value={caption}
-          maxLength={120}
-          onChange={(event) => {
-            setCaption(event.currentTarget.value);
-            backToEdit();
-          }}
-          aria-invalid={errors.caption ? true : undefined}
-          disabled={isBusy}
-          className="rounded-xl border border-foreground/15 bg-transparent px-3 py-2 text-sm"
-        />
-        {errors.caption ? <p className="text-sm text-red-700 dark:text-red-300">{errors.caption}</p> : null}
-      </div>
+          <div className="flex flex-col gap-1">
+            <label htmlFor={captionId} className="text-sm font-medium">
+              Your caption for the next person
+            </label>
+            <input
+              id={captionId}
+              value={caption}
+              maxLength={120}
+              onChange={(event) => {
+                setCaption(event.currentTarget.value);
+                backToEdit();
+              }}
+              aria-invalid={errors.caption ? true : undefined}
+              aria-describedby={errors.caption ? `${captionId}-error` : undefined}
+              disabled={isBusy}
+              className="rounded-xl border border-foreground/50 bg-transparent px-3 py-2 text-sm"
+            />
+            <p id={`${captionId}-error`} aria-live="polite" className="text-sm text-red-700 dark:text-red-300">
+              {errors.caption ?? ""}
+            </p>
+          </div>
 
-      <div className="flex flex-col gap-1">
-        <label htmlFor={recipientId} className="text-sm font-medium">
-          Pass it to (GitHub username)
-        </label>
-        <input
-          id={recipientId}
-          value={recipient}
-          autoComplete="off"
-          autoCapitalize="none"
-          spellCheck={false}
-          placeholder="username"
-          onChange={(event) => {
-            setRecipient(event.currentTarget.value);
-            backToEdit();
-          }}
-          aria-invalid={errors.recipient ? true : undefined}
-          disabled={isBusy}
-          className="rounded-xl border border-foreground/15 bg-transparent px-3 py-2 text-sm"
-        />
-        {errors.recipient ? <p className="text-sm text-red-700 dark:text-red-300">{errors.recipient}</p> : null}
-      </div>
+          <div className="flex flex-col gap-1">
+            <label htmlFor={recipientId} className="text-sm font-medium">
+              Pass it to (GitHub username)
+            </label>
+            <input
+              id={recipientId}
+              value={recipient}
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder="username"
+              onChange={(event) => {
+                setRecipient(event.currentTarget.value);
+                backToEdit();
+              }}
+              aria-invalid={errors.recipient ? true : undefined}
+              aria-describedby={errors.recipient ? `${recipientId}-error` : undefined}
+              disabled={isBusy}
+              className="rounded-xl border border-foreground/50 bg-transparent px-3 py-2 text-sm"
+            />
+            <p id={`${recipientId}-error`} aria-live="polite" className="text-sm text-red-700 dark:text-red-300">
+              {errors.recipient ?? ""}
+            </p>
+          </div>
 
-      {step === "review" && preview ? (
-        <div className="flex flex-col gap-2 rounded-xl bg-foreground/5 p-3 text-sm">
-          <p>
-            You keep{" "}
-            <strong>
-              {preview.split.keepDisplay} {preview.split.symbol}
-            </strong>
-            .
+          {step === "review" && preview ? (
+            <div ref={reviewRef} tabIndex={-1} className="flex flex-col gap-2 rounded-xl bg-foreground/5 p-3 text-sm">
+              <p>
+                You keep{" "}
+                <strong>
+                  {preview.split.keepDisplay} {preview.split.symbol}
+                </strong>
+                .
+              </p>
+              <p>
+                @{preview.recipient.login} gets{" "}
+                <strong>
+                  {preview.split.passDisplay} {preview.split.symbol}
+                </strong>{" "}
+                with your caption.
+              </p>
+              <p className="text-foreground/70">
+                If @{preview.recipient.login} does not claim it by {new Date(preview.expiresAt).toUTCString()}, it comes back to the wallet you sign with.
+              </p>
+              <button
+                type="button"
+                onClick={cannotSend ? undefined : send}
+                aria-disabled={cannotSend || undefined}
+                aria-describedby={canSign ? undefined : walletHintId}
+                className="mt-1 self-start rounded-xl bg-foreground px-5 py-3 font-semibold text-background aria-disabled:opacity-40"
+              >
+                {isBusy ? "Passing it on…" : "Sign and pass it on"}
+              </button>
+              {!canSign ? (
+                <p id={walletHintId} className="text-foreground/70">
+                  Connect a wallet above first.
+                </p>
+              ) : null}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={cannotReview ? undefined : review}
+              aria-disabled={cannotReview || undefined}
+              className="self-start rounded-xl bg-foreground px-5 py-3 font-semibold text-background aria-disabled:opacity-40"
+            >
+              {isBusy ? "Checking…" : "Review"}
+            </button>
+          )}
+
+          <p role="status" aria-live="polite" className="text-sm">
+            {message ?? ""}
           </p>
-          <p>
-            @{preview.recipient.login} gets{" "}
-            <strong>
-              {preview.split.passDisplay} {preview.split.symbol}
-            </strong>{" "}
-            with your caption.
-          </p>
-          <p className="text-foreground/70">
-            If @{preview.recipient.login} does not claim it by {new Date(preview.expiresAt).toUTCString()}, it comes back to the wallet you sign with.
-          </p>
-          <button type="button" onClick={send} disabled={!canSign || isBusy} className="mt-1 self-start rounded-xl bg-foreground px-5 py-3 font-semibold text-background disabled:opacity-40">
-            {isBusy ? "Passing it on…" : "Sign and pass it on"}
-          </button>
-          {!canSign ? <p className="text-foreground/70">Connect a wallet above first.</p> : null}
-        </div>
-      ) : (
-        <button
-          type="button"
-          onClick={review}
-          disabled={isBusy || isSplitLoading || !split}
-          className="self-start rounded-xl bg-foreground px-5 py-3 font-semibold text-background disabled:opacity-40"
-        >
-          {isBusy ? "Checking…" : "Review"}
-        </button>
-      )}
-
-      {message ? (
-        <p role="status" aria-live="polite" className="text-sm">
-          {message}
-        </p>
+        </section>
       ) : null}
-    </section>
+    </>
   );
 }
 
@@ -339,20 +396,20 @@ function SplitSummary({ id, split, isLoading, error }: { id: string; split: Pass
     );
   }
   return (
-    <p id={id} aria-live="polite" className={`grid grid-cols-2 gap-2 text-sm ${isLoading ? "opacity-60" : ""}`}>
+    <div id={id} className={`grid grid-cols-2 gap-2 text-sm ${isLoading ? "opacity-60" : ""}`}>
       <span className="rounded-lg bg-foreground/5 p-2">
         You keep
-        <strong className="block font-mono">
+        <strong className="block break-all font-mono">
           {split.keepDisplay} {split.symbol}
         </strong>
       </span>
       <span className="rounded-lg bg-foreground/5 p-2">
         Next person gets
-        <strong className="block font-mono">
+        <strong className="block break-all font-mono">
           {split.passDisplay} {split.symbol}
         </strong>
       </span>
-    </p>
+    </div>
   );
 }
 

@@ -2,7 +2,8 @@
 
 import { useWallet } from "@solana/wallet-adapter-react";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useId, useState } from "react";
+import { announce } from "@/components/announcer";
 import { RemixDrawer } from "@/components/remix-drawer";
 import { WalletButton, WalletProviders } from "@/components/wallet-provider";
 import { describeError, newIdempotencyKey, postJson, signServerTransaction, waitForOperation } from "@/lib/client/api";
@@ -36,6 +37,8 @@ function ClaimSteps({ publicId, amountDisplay, symbol, caption, canPass }: Claim
   const { publicKey, signTransaction } = useWallet();
   const [isBusy, setIsBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const hintId = useId();
+  const canClaim = Boolean(publicKey && signTransaction) && !isBusy;
 
   const claim = async () => {
     if (!publicKey || !signTransaction) return;
@@ -49,6 +52,7 @@ function ClaimSteps({ publicId, amountDisplay, symbol, caption, canPass }: Claim
       const view = submitted.state === "submitted" ? await waitForOperation(prepared.operationId) : submitted;
       if (view.state === "confirmed") {
         setMessage(null);
+        announce(`You kept ${amountDisplay} ${symbol}. The tokens are in your wallet.`);
         router.refresh();
         return;
       }
@@ -63,18 +67,22 @@ function ClaimSteps({ publicId, amountDisplay, symbol, caption, canPass }: Claim
   return (
     <section className="flex flex-col gap-4 rounded-3xl border border-foreground/10 p-5">
       <h2 className="text-lg font-semibold">This gift is for you</h2>
-      <p className="text-sm text-foreground/70">Connect a Solana wallet to receive it. You do not need any SOL: the network fee is covered.</p>
+      <p id={hintId} className="text-sm text-foreground/70">Connect a Solana wallet to receive it. You do not need any SOL: the network fee is covered.</p>
       <div className="flex flex-wrap items-center gap-3">
         <WalletButton />
-        <button type="button" onClick={claim} disabled={!publicKey || !signTransaction || isBusy} className="rounded-xl bg-foreground px-5 py-3 font-semibold text-background disabled:opacity-40">
+        <button
+          type="button"
+          onClick={canClaim ? claim : undefined}
+          aria-disabled={!canClaim || undefined}
+          aria-describedby={hintId}
+          className="rounded-xl bg-foreground px-5 py-3 font-semibold text-background aria-disabled:opacity-40"
+        >
           {isBusy ? "Claiming…" : `Keep all ${amountDisplay} ${symbol}`}
         </button>
       </div>
-      {message ? (
-        <p role="status" aria-live="polite" className="text-sm">
-          {message}
-        </p>
-      ) : null}
+      <p role="status" aria-live="polite" className="text-sm">
+        {message ?? ""}
+      </p>
       {canPass ? <RemixDrawer publicId={publicId} caption={caption} amountDisplay={amountDisplay} symbol={symbol} /> : null}
     </section>
   );

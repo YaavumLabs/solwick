@@ -27,7 +27,13 @@ export default function GiftPage({ params }: PageProps<"/g/[publicId]">) {
   return (
     <main className="mx-auto flex w-full max-w-md flex-1 flex-col gap-6 px-5 py-10">
       <DevnetLabel />
-      <Suspense fallback={<div className="aspect-square w-full animate-pulse rounded-3xl bg-foreground/10" aria-label="Loading the gift" />}>
+      <Suspense
+        fallback={
+          <div role="status" className="aspect-square w-full rounded-3xl bg-foreground/10 motion-safe:animate-pulse">
+            <span className="sr-only">Loading the gift…</span>
+          </div>
+        }
+      >
         <Gift params={params} />
       </Suspense>
     </main>
@@ -61,7 +67,7 @@ async function Gift({ params }: { params: Promise<{ publicId: string }> }) {
       <GiftState gift={gift} viewer={viewer} />
       <p className="text-xs text-foreground/60">
         <a href={explorerAddressUrl(gift.dropAddress)} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">
-          See this gift on the Solana explorer
+          See this gift on the Solana explorer<span className="sr-only"> (opens in a new tab)</span>
         </a>
       </p>
     </>
@@ -82,7 +88,7 @@ function GiftState({ gift, viewer }: { gift: GiftView; viewer: Viewer | null }) 
         The tokens are in your wallet.{" "}
         {gift.claimSignature ? (
           <a href={explorerTxUrl(gift.claimSignature)} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">
-            View your claim
+            View your claim<span className="sr-only"> (opens in a new tab)</span>
           </a>
         ) : null}
         {gift.hasTrail ? (
@@ -110,7 +116,7 @@ function GiftState({ gift, viewer }: { gift: GiftView; viewer: Viewer | null }) 
         {gift.viewer === "recipient" ? "The tokens are in your wallet." : isRain ? "All the guests have claimed their shares." : "This gift has already been claimed."}{" "}
         {gift.claimSignature ? (
           <a href={explorerTxUrl(gift.claimSignature)} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">
-            View the claim
+            View the claim<span className="sr-only"> (opens in a new tab)</span>
           </a>
         ) : null}
         {gift.hasTrail ? (
@@ -203,7 +209,7 @@ function PassedOn({ gift, handoff }: { gift: GiftView; handoff: NonNullable<Gift
         </Link>
         {gift.claimSignature ? (
           <a href={explorerTxUrl(gift.claimSignature)} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">
-            View the transaction
+            View the transaction<span className="sr-only"> (opens in a new tab)</span>
           </a>
         ) : null}
       </span>

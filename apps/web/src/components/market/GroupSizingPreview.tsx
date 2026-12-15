@@ -8,6 +8,10 @@ import { formatTokens, formatUnits, formatUsd } from "./format";
 import { CheckIcon, WarningIcon } from "./icons";
 import { BUTTON, CARD, HINT, NOTICE } from "./styles";
 import { shownView, type SizingState } from "./hook-state";
+import { useDebouncedValue } from "@/components/use-debounced-value";
+
+/** How long the share must hold still before it is announced, so dragging or typing is not read out step by step. */
+const ANNOUNCE_DELAY_MS = 1_000;
 
 export interface BudgetSuggestion {
   readonly tokens: string;
@@ -38,6 +42,7 @@ export function GroupSizingPreview(props: GroupSizingPreviewProps) {
   const headingId = useId();
   const view = shownView(sizing);
   const loading = sizing.kind === "loading";
+  const spoken = useDebouncedValue(announcement(sizing, view, symbol), ANNOUNCE_DELAY_MS);
 
   return (
     <section aria-labelledby={headingId} className={`${CARD} flex flex-col gap-4`}>
@@ -59,7 +64,7 @@ export function GroupSizingPreview(props: GroupSizingPreviewProps) {
       </div>
       {/* Outside the busy region, so screen readers do not hold it back. */}
       <p role="status" aria-live="polite" className="sr-only">
-        {announcement(sizing, view, symbol)}
+        {spoken}
       </p>
     </section>
   );

@@ -16,7 +16,7 @@ export function MemeCard({ templateId, caption, altText, size = "large" }: MemeC
     <figure
       role="img"
       aria-label={label}
-      className={`flex aspect-square w-full flex-col items-center justify-center gap-4 overflow-hidden rounded-3xl p-6 text-center shadow-sm ${template.cardClass}`}
+      className={`flex aspect-square w-full flex-col items-center justify-center overflow-hidden rounded-3xl text-center shadow-sm ${large ? "gap-4 p-6" : "gap-1 p-2"} ${template.cardClass}`}
     >
       {template.symbol ? (
         <span aria-hidden="true" className={large ? "text-7xl" : "text-3xl"}>

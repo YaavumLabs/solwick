@@ -25,5 +25,5 @@ export function WalletProviders({ children }: { children: ReactNode }) {
 /** The wallet button renders only in the browser, where wallets can be detected. */
 export const WalletButton = dynamic(() => import("@solana/wallet-adapter-react-ui").then((module) => module.WalletMultiButton), {
   ssr: false,
-  loading: () => <span className="inline-block h-12 w-40 animate-pulse rounded-md bg-foreground/10" aria-hidden="true" />,
+  loading: () => <span className="inline-block h-12 w-40 motion-safe:animate-pulse rounded-md bg-foreground/10" aria-hidden="true" />,
 });

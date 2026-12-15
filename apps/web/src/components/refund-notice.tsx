@@ -18,7 +18,7 @@ export function RefundNotice({ gift }: { gift: GiftView }) {
         <p className="text-sm text-foreground/80">
           {gift.refund.display} {symbol} that nobody claimed went back to the wallet that funded this gift.{" "}
           <a href={explorerTxUrl(gift.refund.signature)} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">
-            View the refund
+            View the refund<span className="sr-only"> (opens in a new tab)</span>
           </a>
         </p>
       </section>

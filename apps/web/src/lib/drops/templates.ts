@@ -26,14 +26,14 @@ export const MEME_TEMPLATES: readonly MemeTemplate[] = [
     id: "build-green",
     name: "Build is green",
     symbol: "✅",
-    cardClass: "bg-gradient-to-br from-emerald-300 to-teal-600 text-emerald-950",
+    cardClass: "bg-gradient-to-br from-emerald-300 to-teal-400 text-emerald-950",
     description: "A big green check mark",
   },
   {
     id: "ship-it",
     name: "Ship it",
     symbol: "🚀",
-    cardClass: "bg-gradient-to-br from-indigo-400 to-fuchsia-500 text-white",
+    cardClass: "bg-gradient-to-br from-indigo-600 to-fuchsia-700 text-white",
     description: "A rocket lifting off",
   },
   {

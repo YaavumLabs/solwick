@@ -75,7 +75,7 @@ function TrailBody({ trail, publicId }: { trail: TrailView; publicId: string }) 
             <p className="text-xs font-semibold uppercase tracking-wide text-foreground/60">
               Step {step.position} · {STATUS_LABEL[step.status]}
             </p>
-            <p className="font-medium">&ldquo;{step.caption}&rdquo;</p>
+            <p className="break-words font-medium">&ldquo;{step.caption}&rdquo;</p>
             <p className="text-sm text-foreground/80">{describeStep(step, symbol)}</p>
             {step.publicId ? (
               <Link href={`/g/${step.publicId}`} className="self-start text-sm underline underline-offset-4">
