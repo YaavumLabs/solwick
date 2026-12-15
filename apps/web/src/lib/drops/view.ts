@@ -1,6 +1,7 @@
 import type { Viewer } from "../auth/session";
-import { findDropByPublicId } from "../db/drop-store";
+import { findDropById, findDropByPublicId, findHandoffForSlot, hasOpenOperationFor, type DropRecord } from "../db/drop-store";
 import type { Queryable } from "../db/types";
+import { canPassAtDepth } from "../solana/codec";
 import { formatTokenAmount } from "./amount";
 import { CLAIM_CUTOFF_MS } from "./deps";
 import { isPublicId } from "./inputs";
@@ -36,6 +37,26 @@ export interface GiftView {
   readonly claimSignature: string | null;
   /** Only for the sender. */
   readonly recipientLogin?: string;
+  /** How many times the tokens were passed on before reaching this gift. 0 for a gift funded from a wallet. */
+  readonly depth: number;
+  /** The recipient may keep some and pass the rest on: the gift is claimable and below the depth cap. */
+  readonly canPass: boolean;
+  /** The recipient sent a claim or pass that the network has not settled yet. */
+  readonly pendingTransfer: boolean;
+  /** What happened when the recipient passed part on. Only for the sender and the recipient. */
+  readonly handoff?: GiftHandoff;
+  /** This gift is part of a trail (it came from one, or was passed on) and the viewer took part in it. */
+  readonly hasTrail: boolean;
+}
+
+export interface GiftHandoff {
+  readonly keptUnits: string;
+  readonly passedUnits: string;
+  readonly keptDisplay: string;
+  readonly passedDisplay: string;
+  /** Only for the recipient, who chose them. */
+  readonly nextLogin?: string;
+  readonly childPublicId?: string;
 }
 
 export async function getGiftView(db: Queryable, publicId: string, viewer: Viewer | null, now: Date): Promise<GiftView | null> {
@@ -53,6 +74,10 @@ export async function getGiftView(db: Queryable, publicId: string, viewer: Viewe
   if (viewer && viewer.identityId === drop.senderIdentityId) role = "sender";
   else if (viewer && viewer.provider === drop.slot.provider && viewer.providerUserId === drop.slot.providerUserId) role = "recipient";
   else if (viewer) role = "other";
+
+  const participant = role === "sender" || role === "recipient";
+  const handoff = participant && drop.slot.status === "claimed" ? await handoffView(db, drop, role === "recipient") : undefined;
+  const pendingTransfer = viewer !== null && role === "recipient" && status === "claimable" && (await hasOpenOperationFor(db, drop.id, viewer.identityId));
 
   return {
     publicId: drop.publicId,
@@ -76,5 +101,23 @@ export async function getGiftView(db: Queryable, publicId: string, viewer: Viewe
     fundingSignature: drop.fundingSignature,
     claimSignature: drop.slot.claimSignature,
     ...(role === "sender" ? { recipientLogin: drop.slot.recipientLogin } : {}),
+    depth: drop.depth,
+    canPass: role === "recipient" && status === "claimable" && !pendingTransfer && canPassAtDepth(drop.depth),
+    pendingTransfer,
+    ...(handoff ? { handoff } : {}),
+    hasTrail: participant && (drop.parentDropId !== null || handoff !== undefined),
+  };
+}
+
+async function handoffView(db: Queryable, drop: DropRecord, forRecipient: boolean): Promise<GiftHandoff | undefined> {
+  const handoff = await findHandoffForSlot(db, drop.slot.id);
+  if (!handoff) return undefined;
+  const child = forRecipient && handoff.childDropId ? await findDropById(db, handoff.childDropId) : null;
+  return {
+    keptUnits: handoff.keptUnits.toString(),
+    passedUnits: handoff.passedUnits.toString(),
+    keptDisplay: formatTokenAmount(handoff.keptUnits, drop.asset.decimals),
+    passedDisplay: formatTokenAmount(handoff.passedUnits, drop.asset.decimals),
+    ...(child ? { nextLogin: child.slot.recipientLogin, childPublicId: child.publicId } : {}),
   };
 }

@@ -18,7 +18,8 @@ export type DropErrorCode =
   | "github_unavailable"
   | "chain_unavailable"
   | "claim_limit"
-  | "claims_paused";
+  | "claims_paused"
+  | "max_depth";
 
 const STATUS: Record<DropErrorCode, number> = {
   invalid_input: 400,
@@ -37,6 +38,7 @@ const STATUS: Record<DropErrorCode, number> = {
   chain_unavailable: 503,
   claim_limit: 429,
   claims_paused: 503,
+  max_depth: 409,
 };
 
 export class DropError extends Error {
@@ -60,6 +62,9 @@ const PROGRAM_MESSAGES: Record<string, string> = {
   WrongApprover: "The gift's approver did not match.",
   InsufficientFunds: "The wallet does not hold enough of the token.",
   AccountAlreadyInUse: "This gift already exists on chain.",
+  MaxDepthReached: "This gift has been passed on as many times as allowed. Keep it instead.",
+  InvalidSplit: "That split was not accepted. Keep part and pass on the rest, or keep all of it.",
+  AlreadyRefunded: "This gift was already refunded.",
 };
 
 /** A plain reason for a refused transaction, from the program's logs. Never echoes raw logs. */

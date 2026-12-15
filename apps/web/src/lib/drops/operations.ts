@@ -5,6 +5,7 @@ import {
   findDropByPublicId,
   findOpenOperations,
   findOperation,
+  insertHandoff,
   markDropFunded,
   markOperationConfirmed,
   markOperationFailed,
@@ -19,15 +20,17 @@ import {
 import { ChainSendError, ChainUnavailableError, type ConfirmOutcome } from "../solana/chain";
 import { isSlotClaimed, type MemeDropAccount } from "../solana/codec";
 import { TransactionMismatchError, cosign, signatureOf, verifySignedTransaction } from "../solana/transactions";
-import { claimBudgetRefusal, claimRefusal } from "./claim";
+import { claimBudgetRefusal, claimRefusal, inFlightRefusal } from "./claim";
 import type { DropDeps } from "./deps";
 import { DropError, chainRefusalReason } from "./errors";
 import { isOperationId, isPublicId } from "./inputs";
+import { passRefusal } from "./pass";
 
 /**
  * Submitting and recovering operations. A signed transaction is accepted only if it is the exact one
- * the server prepared. A claim is co-signed at most once. "Funded" and "claimed" are recorded only
- * after the chain confirms them and the account on chain says so.
+ * the server prepared. A claim or a pass is co-signed at most once. "Funded", "claimed" and "passed on"
+ * are recorded only after the chain confirms them and the accounts on chain say so; a passed-on gift's
+ * new link is given out only then.
  */
 
 export interface OperationView {
@@ -37,33 +40,62 @@ export interface OperationView {
   readonly signature: string | null;
   readonly failureReason: string | null;
   readonly publicId: string;
+  /** For a pass: the new gift's link, once the chain has confirmed it. Null before then and for other kinds. */
+  readonly childPublicId: string | null;
 }
+
+/** An operation with the gift it acts on and, for a pass, the new gift it creates. */
+interface Context {
+  readonly op: OperationRecord;
+  readonly drop: DropRecord;
+  readonly child: DropRecord | null;
+}
+
+type ViewPatch = Partial<Pick<OperationView, "state" | "signature" | "failureReason">>;
 
 const EXPIRED_REASON = "The approval window closed before the transaction landed. Start again.";
 
-const toView = (op: OperationRecord, drop: DropRecord, patch: Partial<OperationView> = {}): OperationView => ({
-  id: op.id,
-  kind: op.kind,
-  state: op.state,
-  signature: op.signature,
-  failureReason: op.failureReason,
-  publicId: drop.publicId,
-  ...patch,
-});
+function toView(ctx: Context, patch: ViewPatch = {}): OperationView {
+  const view = {
+    id: ctx.op.id,
+    kind: ctx.op.kind,
+    state: ctx.op.state,
+    signature: ctx.op.signature,
+    failureReason: ctx.op.failureReason,
+    publicId: ctx.drop.publicId,
+    ...patch,
+  };
+  return { ...view, childPublicId: view.state === "confirmed" && ctx.child ? ctx.child.publicId : null };
+}
 
-async function load(deps: DropDeps, viewer: Viewer, operationId: string): Promise<{ op: OperationRecord; drop: DropRecord }> {
+async function contextOf(deps: DropDeps, op: OperationRecord): Promise<Context | null> {
+  const drop = await findDropById(deps.db, op.dropId);
+  if (!drop) return null;
+  const child = op.childDropId ? await findDropById(deps.db, op.childDropId) : null;
+  if (op.kind === "pass" && !child) return null;
+  return { op, drop, child };
+}
+
+async function load(deps: DropDeps, viewer: Viewer, operationId: string): Promise<Context> {
   const op = isOperationId(operationId) ? await findOperation(deps.db, operationId) : null;
   // Someone else's operation looks the same as one that does not exist.
-  if (!op || op.identityId !== viewer.identityId) throw new DropError("not_found", "That request was not found.");
-  const drop = await findDropById(deps.db, op.dropId);
-  if (!drop) throw new DropError("not_found", "That request was not found.");
-  return { op, drop };
+  const ctx = op && op.identityId === viewer.identityId ? await contextOf(deps, op) : null;
+  if (!ctx) throw new DropError("not_found", "That request was not found.");
+  return ctx;
+}
+
+/** The same checks as when the claim or pass was prepared, run again just before the approver co-signs. */
+async function cosignRefusal(deps: DropDeps, viewer: Viewer, ctx: Context): Promise<DropError | null> {
+  const now = deps.now();
+  const refusal = ctx.op.kind === "pass" ? passRefusal(ctx.drop, viewer, now) : claimRefusal(ctx.drop, viewer, now);
+  return refusal ?? (await inFlightRefusal(deps, ctx.drop, viewer)) ?? (await claimBudgetRefusal(deps, viewer));
 }
 
 export async function submitOperation(deps: DropDeps, viewer: Viewer, operationId: string, signed: unknown): Promise<OperationView> {
-  const { op, drop } = await load(deps, viewer, operationId);
+  const ctx = await load(deps, viewer, operationId);
+  const { op } = ctx;
   // A repeat submit, or one racing another tab, reports the current state instead of sending again.
-  if (op.state !== "prepared") return refresh(deps, op, drop);
+  if (op.state !== "prepared") return refresh(deps, ctx);
 
   let tx: Transaction;
   try {
@@ -73,24 +105,25 @@ export async function submitOperation(deps: DropDeps, viewer: Viewer, operationI
     throw error;
   }
 
-  if (op.kind === "claim") {
-    const refusal = claimRefusal(drop, viewer, deps.now()) ?? (await claimBudgetRefusal(deps, viewer));
+  const cosigned = op.kind !== "fund";
+  if (cosigned) {
+    const refusal = await cosignRefusal(deps, viewer, ctx);
     if (refusal) throw refusal;
-    if (!(await reserveCosign(deps.db, op.id, deps.now()))) return refresh(deps, op, drop);
+    if (!(await reserveCosign(deps.db, op.id, deps.now()))) return refresh(deps, ctx);
   }
 
   let raw: Uint8Array;
   let signature: string;
   try {
-    raw = op.kind === "claim" ? cosign(tx, deps.approver, op.messageBase64) : new Uint8Array(tx.serialize({ requireAllSignatures: true, verifySignatures: true }));
+    raw = cosigned ? cosign(tx, deps.approver, op.messageBase64) : new Uint8Array(tx.serialize({ requireAllSignatures: true, verifySignatures: true }));
     signature = signatureOf(tx);
   } catch {
     await markOperationFailed(deps.db, op.id, "The signed transaction could not be completed. Start again.", deps.now());
     throw new DropError("transaction_mismatch", "The signed transaction could not be completed.");
   }
 
-  if (!(await markOperationSubmitted(deps.db, op.id, signature, deps.now()))) return refresh(deps, op, drop);
-  const submitted: OperationRecord = { ...op, state: "submitted", signature };
+  if (!(await markOperationSubmitted(deps.db, op.id, signature, deps.now()))) return refresh(deps, ctx);
+  const submitted: Context = { ...ctx, op: { ...op, state: "submitted", signature } };
 
   try {
     await deps.chain.sendRaw(raw);
@@ -98,45 +131,48 @@ export async function submitOperation(deps: DropDeps, viewer: Viewer, operationI
     if (error instanceof ChainSendError) {
       const reason = chainRefusalReason(error.logs, error.message);
       await markOperationFailed(deps.db, op.id, reason, deps.now());
-      return toView(submitted, drop, { state: "failed", failureReason: reason });
+      return toView(submitted, { state: "failed", failureReason: reason });
     }
     // The send may or may not have reached the network; the operation can be checked again later.
-    if (error instanceof ChainUnavailableError) return toView(submitted, drop);
+    if (error instanceof ChainUnavailableError) return toView(submitted);
     throw error;
   }
 
   try {
     const outcome = await deps.chain.confirm(signature, op.blockhash, op.lastValidBlockHeight);
-    return await settle(deps, submitted, drop, outcome);
+    return await settle(deps, submitted, outcome);
   } catch (error) {
-    if (error instanceof ChainUnavailableError) return toView(submitted, drop);
+    if (error instanceof ChainUnavailableError) return toView(submitted);
     throw error;
   }
 }
 
 /** The latest state of an operation, checking the chain if its result is not known yet. */
 export async function readOperation(deps: DropDeps, viewer: Viewer, operationId: string): Promise<OperationView> {
-  const { op, drop } = await load(deps, viewer, operationId);
+  const ctx = await load(deps, viewer, operationId);
   try {
-    return await refresh(deps, op, drop);
+    return await refresh(deps, ctx);
   } catch (error) {
-    if (error instanceof ChainUnavailableError) return toView(op, drop);
+    if (error instanceof ChainUnavailableError) return toView(ctx);
     throw error;
   }
 }
 
 /**
- * Settles this gift's sent transactions whose result is not recorded yet, for when the person who sent
- * them left before the network confirmed. The gift and share pages call it, so a funded or claimed gift
- * shows as such without that person's browser. It only reads the chain; it never sends anything.
+ * Settles the sent transactions of this gift whose result is not recorded yet, for when the person who
+ * sent them left before the network confirmed. That includes a pass that creates this gift. The gift
+ * and share pages call it, so a funded, claimed or passed-on gift shows as such without that person's
+ * browser. It only reads the chain; it never sends anything.
  */
 export async function reconcileDrop(deps: DropDeps, publicId: string): Promise<void> {
   if (!isPublicId(publicId)) return;
   const drop = await findDropByPublicId(deps.db, publicId);
   if (!drop) return;
   for (const op of await findOpenOperations(deps.db, drop.id)) {
+    const ctx = await contextOf(deps, op);
+    if (!ctx) continue;
     try {
-      await refresh(deps, op, drop);
+      await refresh(deps, ctx);
     } catch (error) {
       // The network may be down; the page shows what the database knows and a later visit tries again.
       if (!(error instanceof ChainUnavailableError)) throw error;
@@ -144,62 +180,94 @@ export async function reconcileDrop(deps: DropDeps, publicId: string): Promise<v
   }
 }
 
-async function refresh(deps: DropDeps, op: OperationRecord, drop: DropRecord): Promise<OperationView> {
-  if (op.state === "confirmed" || op.state === "failed") return toView(op, drop);
+async function refresh(deps: DropDeps, ctx: Context): Promise<OperationView> {
+  const { op } = ctx;
+  if (op.state === "confirmed" || op.state === "failed") return toView(ctx);
 
   if (op.state === "submitted" && op.signature) {
     const state = await deps.chain.signatureState(op.signature);
-    if (state === "confirmed" || state === "failed") return settle(deps, op, drop, state);
-    if ((await deps.chain.blockHeight()) <= op.lastValidBlockHeight) return toView(op, drop);
+    if (state === "confirmed" || state === "failed") return settle(deps, ctx, state);
+    if ((await deps.chain.blockHeight()) <= op.lastValidBlockHeight) return toView(ctx);
     // Past its last valid block: look once more, since it may have landed at the very end.
     const last = await deps.chain.signatureState(op.signature);
-    return settle(deps, op, drop, last === "confirmed" || last === "failed" ? last : "expired");
+    return settle(deps, ctx, last === "confirmed" || last === "failed" ? last : "expired");
   }
 
   // Prepared but never submitted, or stuck while co-signing: it fails once its blockhash runs out.
   if ((await deps.chain.blockHeight()) > op.lastValidBlockHeight) {
     await markOperationFailed(deps.db, op.id, EXPIRED_REASON, deps.now());
-    return toView(op, drop, { state: "failed", failureReason: EXPIRED_REASON });
+    return toView(ctx, { state: "failed", failureReason: EXPIRED_REASON });
   }
-  return toView(op, drop);
+  return toView(ctx);
 }
 
-async function settle(deps: DropDeps, op: OperationRecord, drop: DropRecord, outcome: ConfirmOutcome): Promise<OperationView> {
+async function settle(deps: DropDeps, ctx: Context, outcome: ConfirmOutcome): Promise<OperationView> {
+  const { op, drop, child } = ctx;
   const now = deps.now();
-  if (outcome === "pending") return toView(op, drop);
+  if (outcome === "pending") return toView(ctx);
   if (outcome === "failed" || outcome === "expired") {
     const reason = outcome === "failed" ? "The transaction failed on chain." : EXPIRED_REASON;
     await markOperationFailed(deps.db, op.id, reason, now);
-    return toView(op, drop, { state: "failed", failureReason: reason });
+    return toView(ctx, { state: "failed", failureReason: reason });
   }
 
   const signature = op.signature ?? "";
-  const account = await deps.chain.readDrop(new PublicKey(drop.dropAddress));
-  const problem = account ? mismatch(deps, op, drop, account) : "The gift was not found on chain.";
+  const problem = await chainProblem(deps, ctx);
   if (problem) {
     await markOperationFailed(deps.db, op.id, problem, now);
-    return toView(op, drop, { state: "failed", failureReason: problem });
+    return toView(ctx, { state: "failed", failureReason: problem });
   }
 
   await deps.db.transaction(async (tx) => {
     if (op.kind === "fund") await markDropFunded(tx, drop.id, signature, now);
     else await markSlotClaimed(tx, { dropId: drop.id, slotIndex: op.slotIndex ?? 0, wallet: op.wallet, identityId: op.identityId, signature }, now);
+    if (op.kind === "pass" && child) {
+      await markDropFunded(tx, child.id, signature, now);
+      await insertHandoff(
+        tx,
+        {
+          parentSlotId: drop.slot.id,
+          childDropId: child.id,
+          keptUnits: drop.shareUnits - child.shareUnits,
+          passedUnits: child.shareUnits,
+          destination: op.wallet,
+          signature,
+        },
+        now,
+      );
+    }
     await markOperationConfirmed(tx, op.id, now);
   });
-  return toView(op, drop, { state: "confirmed", signature });
+  return toView(ctx, { state: "confirmed", signature });
 }
 
-/** Checks the account on chain is the gift the database describes. Null when it matches. */
-function mismatch(deps: DropDeps, op: OperationRecord, drop: DropRecord, account: MemeDropAccount): string | null {
-  if (op.kind === "claim") return isSlotClaimed(account, op.slotIndex ?? 0) ? null : "The claim did not reach the gift on chain.";
+/** Checks the accounts on chain are what the database describes. Null when they match. */
+async function chainProblem(deps: DropDeps, ctx: Context): Promise<string | null> {
+  const { op, drop, child } = ctx;
+  const account = await deps.chain.readDrop(new PublicKey(drop.dropAddress));
+  if (!account) return "The gift was not found on chain.";
+  if (op.kind === "fund") return matchesSaved(deps, drop, account, op.wallet) ? null : "The gift on chain does not match the one prepared.";
+  if (!isSlotClaimed(account, op.slotIndex ?? 0)) return "The claim did not reach the gift on chain.";
+  if (op.kind === "claim") return null;
+
+  if (!child) return "The new gift was not found.";
+  const childAccount = await deps.chain.readDrop(new PublicKey(child.dropAddress));
+  if (!childAccount) return "The new gift was not found on chain.";
   const matches =
-    Buffer.from(account.dropId).toString("hex") === drop.dropIdHex &&
-    account.funder.toBase58() === op.wallet &&
+    matchesSaved(deps, child, childAccount, op.wallet) && childAccount.parent.toBase58() === drop.dropAddress && childAccount.depth === drop.depth + 1;
+  return matches ? null : "The new gift on chain does not match the one prepared.";
+}
+
+/** The gift account on chain is the one saved: same id, funder, approver, token, amounts, deadline and roster. */
+function matchesSaved(deps: DropDeps, saved: DropRecord, account: MemeDropAccount, funder: string): boolean {
+  return (
+    Buffer.from(account.dropId).toString("hex") === saved.dropIdHex &&
+    account.funder.toBase58() === funder &&
     account.approver.equals(deps.approver.publicKey) &&
-    account.mint.toBase58() === drop.asset.mint &&
-    account.shareUnits === drop.shareUnits &&
-    account.slotCount === drop.slotCount &&
-    account.expiresAt === BigInt(drop.expiresAt.getTime() / 1000) &&
-    Buffer.from(account.rosterCommitment).toString("hex") === drop.rosterCommitmentHex;
-  return matches ? null : "The gift on chain does not match the one prepared.";
+    account.mint.toBase58() === saved.asset.mint &&
+    account.shareUnits === saved.shareUnits &&
+    account.slotCount === saved.slotCount &&
+    account.expiresAt === BigInt(saved.expiresAt.getTime() / 1000) &&
+    Buffer.from(account.rosterCommitment).toString("hex") === saved.rosterCommitmentHex
+  );
 }

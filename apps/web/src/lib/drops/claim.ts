@@ -1,7 +1,15 @@
 import { randomBytes } from "node:crypto";
 import { PublicKey } from "@solana/web3.js";
 import type { Viewer } from "../auth/session";
-import { countClaimsSince, findDropByPublicId, findOperationByKey, insertOperation, type DropRecord, type OperationRecord } from "../db/drop-store";
+import {
+  countClaimsSince,
+  findDropByPublicId,
+  findOperationByKey,
+  hasOpenOperationFor,
+  insertOperation,
+  type DropRecord,
+  type OperationRecord,
+} from "../db/drop-store";
 import { isUniqueViolation } from "../db/types";
 import { isSlotClaimed } from "../solana/codec";
 import { claimInstruction } from "../solana/instructions";
@@ -25,6 +33,7 @@ export interface PreparedClaim {
 
 const SLOT = 0;
 const DAY_MS = 86_400_000;
+const IN_FLIGHT = "We're checking the transfer. You don't need to send again.";
 
 const asRecord = (input: unknown): Record<string, unknown> =>
   input !== null && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
@@ -56,6 +65,14 @@ export async function claimBudgetRefusal(deps: DropDeps, viewer: Viewer): Promis
   return null;
 }
 
+/**
+ * Another claim or pass of this gift by this account is already on its way. Sending a second would only
+ * fail on chain and cost the approver a fee, so it waits until the first one is settled.
+ */
+export async function inFlightRefusal(deps: DropDeps, drop: DropRecord, viewer: Viewer): Promise<DropError | null> {
+  return (await hasOpenOperationFor(deps.db, drop.id, viewer.identityId)) ? new DropError("conflict", IN_FLIGHT) : null;
+}
+
 export async function prepareClaim(deps: DropDeps, viewer: Viewer, publicId: string, input: unknown): Promise<PreparedClaim> {
   if (!isPublicId(publicId)) throw new DropError("not_found", "There is no gift at this link.");
   const fields = asRecord(input);
@@ -70,7 +87,7 @@ export async function prepareClaim(deps: DropDeps, viewer: Viewer, publicId: str
   const existing = await findOperationByKey(deps.db, key);
   if (existing) return replay(existing, digest, drop);
 
-  const refusal = claimRefusal(drop, viewer, deps.now()) ?? (await claimBudgetRefusal(deps, viewer));
+  const refusal = claimRefusal(drop, viewer, deps.now()) ?? (await inFlightRefusal(deps, drop, viewer)) ?? (await claimBudgetRefusal(deps, viewer));
   if (refusal) throw refusal;
 
   // The chain is the source of truth: check the slot there too before preparing anything.
@@ -101,6 +118,7 @@ export async function prepareClaim(deps: DropDeps, viewer: Viewer, publicId: str
         kind: "claim",
         identityId: viewer.identityId,
         dropId: drop.id,
+        childDropId: null,
         slotIndex: SLOT,
         wallet: wallet.toBase58(),
         requestDigest: digest,

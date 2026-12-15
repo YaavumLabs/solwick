@@ -53,8 +53,11 @@ function checkDraft(deps: DropDeps, input: unknown): { draft: ValidDraft; token:
   return { draft: result.draft, token };
 }
 
-/** Resolves the recipient's login to their numeric account, which is what the gift is bound to. */
-async function resolveRecipient(deps: DropDeps, viewer: Viewer, login: string): Promise<GithubAccount> {
+/**
+ * Resolves the recipient's login to their numeric account, which is what the gift is bound to. Refuses
+ * an account that does not exist, an organization and the viewer's own account. Passing a gift on uses it too.
+ */
+export async function resolveRecipient(deps: DropDeps, viewer: Viewer, login: string): Promise<GithubAccount> {
   let account: GithubAccount | null;
   try {
     account = await lookupGithubUser(deps.github.fetch, login, deps.github.token);
@@ -74,7 +77,8 @@ async function resolveDraft(deps: DropDeps, viewer: Viewer, input: unknown): Pro
   return { draft, token, recipient };
 }
 
-const lifetimeEnd = (now: Date) => new Date(Math.floor((now.getTime() + GIFT_LIFETIME_MS) / 1000) * 1000);
+/** A new gift's deadline: seven days from now, in whole seconds as the program stores it. Each child starts its own. */
+export const lifetimeEnd = (now: Date): Date => new Date(Math.floor((now.getTime() + GIFT_LIFETIME_MS) / 1000) * 1000);
 
 export async function previewDrop(deps: DropDeps, viewer: Viewer, input: unknown): Promise<DropPreview> {
   const { draft, token, recipient } = await resolveDraft(deps, viewer, input);
@@ -159,6 +163,8 @@ export async function createDrop(deps: DropDeps, viewer: Viewer, input: unknown)
       const id = await insertDrop(
         tx,
         {
+          parentDropId: null,
+          depth: 0,
           publicId,
           dropIdHex: Buffer.from(dropId).toString("hex"),
           programId: deps.programId.toBase58(),
@@ -187,6 +193,7 @@ export async function createDrop(deps: DropDeps, viewer: Viewer, input: unknown)
           kind: "fund",
           identityId: viewer.identityId,
           dropId: id,
+          childDropId: null,
           slotIndex: null,
           wallet: wallet.toBase58(),
           requestDigest: digest,

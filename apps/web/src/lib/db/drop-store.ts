@@ -15,6 +15,10 @@ export interface NewAsset {
 }
 
 export interface NewDrop {
+  /** The gift this one was passed on from, or null for a gift funded from someone's wallet. */
+  readonly parentDropId: string | null;
+  /** How many times the tokens were passed on before reaching this gift. 0 for a root. */
+  readonly depth: number;
   readonly publicId: string;
   readonly dropIdHex: string;
   readonly programId: string;
@@ -49,8 +53,12 @@ export interface DropRecord {
   readonly programId: string;
   readonly dropAddress: string;
   readonly vaultAddress: string;
+  readonly parentDropId: string | null;
+  readonly depth: number;
   readonly senderIdentityId: string;
   readonly senderLogin: string;
+  /** The sender's stable GitHub account ID. Never shown; used to tell who took part in a trail. */
+  readonly senderProviderUserId: string;
   readonly funderWallet: string;
   readonly approver: string;
   readonly shareUnits: bigint;
@@ -73,8 +81,9 @@ export interface DropRecord {
     readonly name: string;
     readonly isTestToken: boolean;
   };
-  /** M2 gifts have exactly one guest slot, index 0. */
+  /** M2 and M3 gifts have exactly one guest slot, index 0. */
   readonly slot: {
+    readonly id: string;
     readonly index: number;
     readonly provider: "github";
     readonly providerUserId: string;
@@ -87,7 +96,8 @@ export interface DropRecord {
   };
 }
 
-export type OperationKind = "fund" | "claim";
+/** "pass" keeps part of a slot's share and funds a child gift with the rest (`claim_and_pass`). */
+export type OperationKind = "fund" | "claim" | "pass";
 export type OperationState = "prepared" | "cosigning" | "submitted" | "confirmed" | "failed";
 
 export interface NewOperation {
@@ -95,7 +105,10 @@ export interface NewOperation {
   readonly idempotencyKey: string;
   readonly kind: OperationKind;
   readonly identityId: string;
+  /** The gift funded ("fund") or whose slot is used ("claim", "pass"). */
   readonly dropId: string;
+  /** For "pass" only: the child gift it funds. */
+  readonly childDropId: string | null;
   readonly slotIndex: number | null;
   readonly wallet: string;
   readonly requestDigest: string;
@@ -138,8 +151,9 @@ export async function insertDrop(db: Queryable, drop: NewDrop, now: Date): Promi
   const { rows } = await db.query<{ id: string }>(
     `WITH new_drop AS (
        INSERT INTO meme_drop (public_id, drop_id_hex, program_id, drop_address, vault_address, asset_id, sender_identity_id,
-         funder_wallet, approver, share_units, slot_count, roster_commitment_hex, expires_at, caption, template_id, alt_text, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::numeric, $11, $12, $13, $14, $15, $16, $17)
+         funder_wallet, approver, share_units, slot_count, roster_commitment_hex, expires_at, caption, template_id, alt_text, created_at,
+         parent_drop_id, depth)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::numeric, $11, $12, $13, $14, $15, $16, $17, $22, $23)
        RETURNING id
      ), new_slot AS (
        INSERT INTO guest_slot (drop_id, slot_index, provider, provider_user_id, recipient_login, salt_hex)
@@ -168,6 +182,8 @@ export async function insertDrop(db: Queryable, drop: NewDrop, now: Date): Promi
       drop.slot.providerUserId,
       drop.slot.recipientLogin,
       drop.slot.saltHex,
+      drop.parentDropId,
+      drop.depth,
     ],
   );
   return rows[0].id;
@@ -180,8 +196,11 @@ interface DropRow {
   program_id: string;
   drop_address: string;
   vault_address: string;
+  parent_drop_id: string | null;
+  depth: number;
   sender_identity_id: string;
   sender_login: string;
+  sender_provider_user_id: string;
   funder_wallet: string;
   approver: string;
   share_units: string;
@@ -201,6 +220,7 @@ interface DropRow {
   symbol: string;
   name: string;
   is_test_token: boolean;
+  slot_id: string;
   slot_index: number;
   provider: "github";
   provider_user_id: string;
@@ -214,11 +234,13 @@ interface DropRow {
 
 const DROP_SELECT = `
   SELECT d.id::text, d.public_id, d.drop_id_hex, d.program_id, d.drop_address, d.vault_address,
-    d.sender_identity_id::text, sender.login AS sender_login, d.funder_wallet, d.approver, d.share_units::text,
+    d.parent_drop_id::text, d.depth,
+    d.sender_identity_id::text, sender.login AS sender_login, sender.provider_user_id AS sender_provider_user_id,
+    d.funder_wallet, d.approver, d.share_units::text,
     d.slot_count, d.roster_commitment_hex, d.expires_at, d.caption, d.template_id, d.alt_text, d.state,
     d.funding_signature, d.created_at,
     a.id::text AS asset_id, a.mint, a.token_program, a.decimals, a.symbol, a.name, a.is_test_token,
-    s.slot_index, s.provider, s.provider_user_id, s.recipient_login, s.salt_hex, s.status, s.bound_wallet,
+    s.id::text AS slot_id, s.slot_index, s.provider, s.provider_user_id, s.recipient_login, s.salt_hex, s.status, s.bound_wallet,
     s.claim_signature, s.claimed_at
   FROM meme_drop d
   JOIN identity sender ON sender.id = d.sender_identity_id
@@ -234,8 +256,11 @@ function toDrop(row: DropRow): DropRecord {
     programId: row.program_id,
     dropAddress: row.drop_address,
     vaultAddress: row.vault_address,
+    parentDropId: row.parent_drop_id,
+    depth: row.depth,
     senderIdentityId: row.sender_identity_id,
     senderLogin: row.sender_login,
+    senderProviderUserId: row.sender_provider_user_id,
     funderWallet: row.funder_wallet,
     approver: row.approver,
     shareUnits,
@@ -259,6 +284,7 @@ function toDrop(row: DropRow): DropRecord {
       isTestToken: row.is_test_token,
     },
     slot: {
+      id: row.slot_id,
       index: row.slot_index,
       provider: row.provider,
       providerUserId: row.provider_user_id,
@@ -315,6 +341,7 @@ interface OperationRow {
   kind: OperationKind;
   identity_id: string;
   drop_id: string;
+  child_drop_id: string | null;
   slot_index: number | null;
   wallet: string;
   request_digest: string;
@@ -328,7 +355,7 @@ interface OperationRow {
 }
 
 const OPERATION_SELECT = `
-  SELECT id, idempotency_key, kind, identity_id::text, drop_id::text, slot_index, wallet, request_digest, message_base64,
+  SELECT id, idempotency_key, kind, identity_id::text, drop_id::text, child_drop_id::text, slot_index, wallet, request_digest, message_base64,
     blockhash, last_valid_block_height::text, state, signature, failure_reason, created_at
   FROM operation`;
 
@@ -338,6 +365,7 @@ const toOperation = (row: OperationRow): OperationRecord => ({
   kind: row.kind,
   identityId: row.identity_id,
   dropId: row.drop_id,
+  childDropId: row.child_drop_id,
   slotIndex: row.slot_index,
   wallet: row.wallet,
   requestDigest: row.request_digest,
@@ -353,9 +381,23 @@ const toOperation = (row: OperationRow): OperationRecord => ({
 export async function insertOperation(db: Queryable, op: NewOperation, now: Date): Promise<void> {
   await db.query(
     `INSERT INTO operation (id, idempotency_key, kind, identity_id, drop_id, slot_index, wallet, request_digest, message_base64,
-       blockhash, last_valid_block_height, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)`,
-    [op.id, op.idempotencyKey, op.kind, op.identityId, op.dropId, op.slotIndex, op.wallet, op.requestDigest, op.messageBase64, op.blockhash, op.lastValidBlockHeight, now],
+       blockhash, last_valid_block_height, created_at, updated_at, child_drop_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $13)`,
+    [
+      op.id,
+      op.idempotencyKey,
+      op.kind,
+      op.identityId,
+      op.dropId,
+      op.slotIndex,
+      op.wallet,
+      op.requestDigest,
+      op.messageBase64,
+      op.blockhash,
+      op.lastValidBlockHeight,
+      now,
+      op.childDropId,
+    ],
   );
 }
 
@@ -405,18 +447,71 @@ export async function touchOperation(db: Queryable, id: string, now: Date): Prom
   await db.query("UPDATE operation SET last_checked_at = $2 WHERE id = $1", [id, now]);
 }
 
-/** This gift's operations that were sent or are being co-signed, whose result is not recorded yet. */
+/**
+ * Operations touching this gift that were sent or are being co-signed, whose result is not recorded yet:
+ * its funding and claims, and a pass that funds it as a child.
+ */
 export async function findOpenOperations(db: Queryable, dropId: string): Promise<OperationRecord[]> {
-  const { rows } = await db.query<OperationRow>(`${OPERATION_SELECT} WHERE drop_id = $1 AND state IN ('cosigning', 'submitted') ORDER BY created_at`, [dropId]);
+  const { rows } = await db.query<OperationRow>(
+    `${OPERATION_SELECT} WHERE (drop_id = $1 OR child_drop_id = $1) AND state IN ('cosigning', 'submitted') ORDER BY created_at`,
+    [dropId],
+  );
   return rows.map(toOperation);
 }
 
-/** Claims an account has had co-signed since a moment, whether or not they have confirmed yet. */
+/** Whether this account has a claim or pass on this gift that was sent but whose result is not known yet. */
+export async function hasOpenOperationFor(db: Queryable, dropId: string, identityId: string): Promise<boolean> {
+  const { rows } = await db.query<{ id: string }>(
+    "SELECT id FROM operation WHERE drop_id = $1 AND identity_id = $2 AND kind IN ('claim', 'pass') AND state IN ('cosigning', 'submitted') LIMIT 1",
+    [dropId, identityId],
+  );
+  return rows.length > 0;
+}
+
+/** Claims and passes an account has had co-signed since a moment, whether or not they have confirmed yet. */
 export async function countClaimsSince(db: Queryable, identityId: string, since: Date): Promise<number> {
   const { rows } = await db.query<{ count: string }>(
     `SELECT count(*)::text AS count FROM operation
-     WHERE identity_id = $1 AND kind = 'claim' AND state IN ('cosigning', 'submitted', 'confirmed') AND created_at > $2`,
+     WHERE identity_id = $1 AND kind IN ('claim', 'pass') AND state IN ('cosigning', 'submitted', 'confirmed') AND created_at > $2`,
     [identityId, since],
   );
   return Number(rows[0]?.count ?? "0");
+}
+
+export interface NewHandoff {
+  readonly parentSlotId: string;
+  readonly childDropId: string;
+  readonly keptUnits: bigint;
+  readonly passedUnits: bigint;
+  /** The wallet the kept units went to. It is also the child's funder and refund wallet. */
+  readonly destination: string;
+  readonly signature: string;
+}
+
+/** Records a confirmed split. A slot is passed on at most once; a repeat records nothing. */
+export async function insertHandoff(db: Queryable, handoff: NewHandoff, now: Date): Promise<boolean> {
+  const { rows } = await db.query<{ id: string }>(
+    `INSERT INTO handoff (parent_slot_id, child_drop_id, kept_units, passed_units, destination, signature, created_at)
+     VALUES ($1, $2, $3::numeric, $4::numeric, $5, $6, $7)
+     ON CONFLICT (parent_slot_id) DO NOTHING RETURNING id::text`,
+    [handoff.parentSlotId, handoff.childDropId, handoff.keptUnits.toString(), handoff.passedUnits.toString(), handoff.destination, handoff.signature, now],
+  );
+  return rows.length === 1;
+}
+
+export interface HandoffRecord {
+  readonly childDropId: string;
+  readonly keptUnits: bigint;
+  readonly passedUnits: bigint;
+  readonly signature: string | null;
+}
+
+/** The confirmed split of a gift's slot, or null if it was kept whole or not claimed. */
+export async function findHandoffForSlot(db: Queryable, slotId: string): Promise<HandoffRecord | null> {
+  const { rows } = await db.query<{ child_drop_id: string; kept_units: string; passed_units: string; signature: string | null }>(
+    "SELECT child_drop_id::text, kept_units::text, passed_units::text, signature FROM handoff WHERE parent_slot_id = $1 AND child_drop_id IS NOT NULL",
+    [slotId],
+  );
+  const row = rows[0];
+  return row ? { childDropId: row.child_drop_id, keptUnits: BigInt(row.kept_units), passedUnits: BigInt(row.passed_units), signature: row.signature } : null;
 }
