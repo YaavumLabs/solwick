@@ -249,3 +249,7 @@ It reuses ideas from that app, not its code:
 - a link that cannot move money on its own.
 
 New here: the Solana program with partial claims, child gifts and refunds; the GitHub-verified claim flow; Pass It Forward and the trail; Token Rain; and the CoinGecko-powered group sizing. Market data is provided by [CoinGecko](https://www.coingecko.com/en/api).
+
+## License
+
+MIT. See [LICENSE](LICENSE).
