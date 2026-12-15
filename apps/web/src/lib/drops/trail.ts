@@ -137,7 +137,7 @@ async function walk(db: Queryable, root: DropRecord): Promise<Hop[]> {
   const hops: Hop[] = [];
   let drop: DropRecord | null = root;
   while (drop && hops.length <= MAX_DEPTH) {
-    const handoff = drop.slot.status === "claimed" ? await findHandoffForSlot(db, drop.slot.id) : null;
+    const handoff: HandoffRecord | null = drop.slot.status === "claimed" ? await findHandoffForSlot(db, drop.slot.id) : null;
     hops.push({ drop, handoff });
     const child: DropRecord | null = handoff?.childDropId ? await findDropById(db, handoff.childDropId) : null;
     drop = child && child.state === "funded" ? child : null;

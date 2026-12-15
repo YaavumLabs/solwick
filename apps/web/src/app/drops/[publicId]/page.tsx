@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import QRCode from "qrcode";
 import { Suspense } from "react";
@@ -49,7 +50,7 @@ async function Share({ params }: { params: Promise<{ publicId: string }> }) {
   return (
     <>
       <header className="flex flex-col gap-1">
-        <p className="text-sm font-semibold text-emerald-700 dark:text-emerald-300">Funded</p>
+        <p className="text-sm font-semibold text-emerald-700 dark:text-emerald-300">{gift.depth > 0 ? "Passed on and funded" : "Funded"}</p>
         <h1 className="text-2xl font-semibold">
           {gift.amount.display} {gift.amount.symbol} for @{gift.recipientLogin}
         </h1>
@@ -67,6 +68,11 @@ async function Share({ params }: { params: Promise<{ publicId: string }> }) {
       <p className="text-sm text-foreground/70">
         {gift.status === "claimed" ? "Claimed." : gift.status === "expired" ? "This gift expired before it was claimed." : `Only @${gift.recipientLogin} can claim it, until ${new Date(gift.expiresAt).toUTCString()}.`}
       </p>
+      {gift.hasTrail ? (
+        <Link href={`/g/${gift.publicId}/trail`} className="text-sm underline underline-offset-4">
+          Follow the meme
+        </Link>
+      ) : null}
     </>
   );
 }

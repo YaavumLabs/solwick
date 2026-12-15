@@ -3,6 +3,7 @@
 import { useWallet } from "@solana/wallet-adapter-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { RemixDrawer } from "@/components/remix-drawer";
 import { WalletButton, WalletProviders } from "@/components/wallet-provider";
 import { describeError, newIdempotencyKey, postJson, signServerTransaction, waitForOperation } from "@/lib/client/api";
 import type { PreparedClaim } from "@/lib/drops/claim";
@@ -12,6 +13,10 @@ interface ClaimPanelProps {
   publicId: string;
   amountDisplay: string;
   symbol: string;
+  /** The gift's caption, offered as the starting point when passing part on. */
+  caption: string;
+  /** The server says this gift may be passed on (it is below the depth cap). */
+  canPass: boolean;
 }
 
 export function ClaimPanel(props: ClaimPanelProps) {
@@ -26,7 +31,7 @@ export function ClaimPanel(props: ClaimPanelProps) {
  * The recipient connects a wallet and taps "Keep all". The server builds the exact claim and pays its
  * fee; the wallet signing it proves the recipient controls the wallet the tokens go to.
  */
-function ClaimSteps({ publicId, amountDisplay, symbol }: ClaimPanelProps) {
+function ClaimSteps({ publicId, amountDisplay, symbol, caption, canPass }: ClaimPanelProps) {
   const router = useRouter();
   const { publicKey, signTransaction } = useWallet();
   const [isBusy, setIsBusy] = useState(false);
@@ -70,6 +75,7 @@ function ClaimSteps({ publicId, amountDisplay, symbol }: ClaimPanelProps) {
           {message}
         </p>
       ) : null}
+      {canPass ? <RemixDrawer publicId={publicId} caption={caption} amountDisplay={amountDisplay} symbol={symbol} /> : null}
     </section>
   );
 }

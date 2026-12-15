@@ -1,0 +1,343 @@
+"use client";
+
+import { useWallet } from "@solana/wallet-adapter-react";
+import { useRouter } from "next/navigation";
+import { useEffect, useId, useRef, useState } from "react";
+import { ApiCallError, describeError, newIdempotencyKey, postJson, signServerTransaction, waitForOperation } from "@/lib/client/api";
+import type { OperationView } from "@/lib/drops/operations";
+import type { PassPreview, PassSplitView, PreparedPass } from "@/lib/drops/pass";
+
+interface RemixDrawerProps {
+  publicId: string;
+  caption: string;
+  amountDisplay: string;
+  symbol: string;
+}
+
+type Mode = "percent" | "amount";
+type Step = "edit" | "review";
+
+const DEFAULT_KEEP_PERCENT = 50;
+const SPLIT_DEBOUNCE_MS = 250;
+const IN_FLIGHT = "We're checking the transfer. You don't need to send again.";
+
+/**
+ * "Keep some, pass the rest". The slider (or the exact amount field) asks the server for the split, and
+ * only the server's numbers are shown. Review resolves the next person's GitHub account; signing sends one
+ * transaction that pays the kept part and creates the new gift. The new link appears only once confirmed.
+ */
+export function RemixDrawer({ publicId, caption: initialCaption, amountDisplay, symbol }: RemixDrawerProps) {
+  const router = useRouter();
+  const { publicKey, signTransaction } = useWallet();
+  const sliderId = useId();
+  const amountId = useId();
+  const captionId = useId();
+  const recipientId = useId();
+
+  const [isOpen, setIsOpen] = useState(false);
+  const [step, setStep] = useState<Step>("edit");
+  const [mode, setMode] = useState<Mode>("percent");
+  const [percent, setPercent] = useState(DEFAULT_KEEP_PERCENT);
+  const [amountText, setAmountText] = useState("");
+  const [split, setSplit] = useState<PassSplitView | null>(null);
+  const [isSplitLoading, setIsSplitLoading] = useState(false);
+  const [caption, setCaption] = useState(initialCaption);
+  const [recipient, setRecipient] = useState("");
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [preview, setPreview] = useState<PassPreview | null>(null);
+  const [isBusy, setIsBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sequence = useRef(0);
+  // One key per reviewed pass: retrying after closing the wallet reuses the same prepared transaction.
+  const idempotencyKey = useRef<string | null>(null);
+
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+    },
+    [],
+  );
+
+  const keepFields = (): Record<string, unknown> => (mode === "percent" ? { keepPercent: percent } : { keepAmount: amountText.trim() });
+
+  const requestSplit = (fields: Record<string, unknown>, delay: number) => {
+    if (timer.current) clearTimeout(timer.current);
+    const ticket = ++sequence.current;
+    setIsSplitLoading(true);
+    timer.current = setTimeout(async () => {
+      try {
+        const result = await postJson<PassSplitView>(`/api/drops/${publicId}/pass/split`, fields);
+        if (ticket !== sequence.current) return;
+        setSplit(result);
+        setErrors((current) => withoutField(current, "keep"));
+      } catch (error) {
+        if (ticket !== sequence.current) return;
+        setSplit(null);
+        setErrors((current) => ({ ...current, keep: fieldError(error, "keep") }));
+      } finally {
+        if (ticket === sequence.current) setIsSplitLoading(false);
+      }
+    }, delay);
+  };
+
+  const backToEdit = () => {
+    setStep("edit");
+    setPreview(null);
+    idempotencyKey.current = null;
+  };
+
+  const open = () => {
+    setIsOpen(true);
+    setMessage(null);
+    requestSplit(keepFields(), 0);
+  };
+
+  const onPercent = (value: number) => {
+    setMode("percent");
+    setPercent(value);
+    backToEdit();
+    requestSplit({ keepPercent: value }, SPLIT_DEBOUNCE_MS);
+  };
+
+  const onAmount = (value: string) => {
+    setMode("amount");
+    setAmountText(value);
+    backToEdit();
+    if (value.trim() === "") {
+      sequence.current += 1;
+      setSplit(null);
+      setIsSplitLoading(false);
+      return;
+    }
+    requestSplit({ keepAmount: value.trim() }, SPLIT_DEBOUNCE_MS);
+  };
+
+  const review = async () => {
+    setIsBusy(true);
+    setMessage(null);
+    try {
+      const result = await postJson<PassPreview>(`/api/drops/${publicId}/pass/preview`, { ...keepFields(), caption, recipient });
+      setPreview(result);
+      setSplit(result.split);
+      setErrors({});
+      idempotencyKey.current = newIdempotencyKey();
+      setStep("review");
+    } catch (error) {
+      if (error instanceof ApiCallError && error.body.fields) setErrors({ ...error.body.fields });
+      setMessage(describeError(error));
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const send = async () => {
+    if (!publicKey || !signTransaction || !preview || !idempotencyKey.current) return;
+    setIsBusy(true);
+    setMessage(null);
+    try {
+      const prepared = await postJson<PreparedPass>(`/api/drops/${publicId}/pass`, {
+        ...keepFields(),
+        caption: preview.caption,
+        recipient: preview.recipient.login,
+        wallet: publicKey.toBase58(),
+        idempotencyKey: idempotencyKey.current,
+      });
+      const signed = await signServerTransaction(prepared.transaction, signTransaction);
+      setMessage("Waiting for the network to confirm…");
+      const submitted = await postJson<OperationView>(`/api/operations/${prepared.operationId}/submit`, { transaction: signed });
+      const view = submitted.state === "submitted" || submitted.state === "cosigning" ? await waitForOperation(prepared.operationId) : submitted;
+      if (view.state === "confirmed" && view.childPublicId) {
+        router.push(`/drops/${view.childPublicId}`);
+        return;
+      }
+      if (view.state === "failed") {
+        idempotencyKey.current = newIdempotencyKey();
+        setMessage(view.failureReason ?? "The transfer did not go through. Nothing was sent.");
+        return;
+      }
+      setMessage(IN_FLIGHT);
+      router.refresh();
+    } catch (error) {
+      setMessage(describeError(error));
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  if (!isOpen) {
+    return (
+      <button type="button" onClick={open} className="self-start rounded-xl border border-foreground/20 px-5 py-3 font-semibold">
+        Keep some, pass the rest
+      </button>
+    );
+  }
+
+  const canSign = Boolean(publicKey && signTransaction);
+  const shownPercent = mode === "percent" ? percent : (split?.keepPercent ?? percent);
+  return (
+    <section aria-label="Keep some, pass the rest" className="flex flex-col gap-4 rounded-2xl border border-foreground/15 p-4">
+      <div className="flex items-baseline justify-between gap-3">
+        <h3 className="font-semibold">Keep some, pass the rest</h3>
+        <button type="button" onClick={() => setIsOpen(false)} className="text-sm underline underline-offset-4">
+          Close
+        </button>
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <label htmlFor={sliderId} className="text-sm font-medium">
+          How much of your {amountDisplay} {symbol} to keep
+        </label>
+        <input
+          id={sliderId}
+          type="range"
+          min={0}
+          max={99}
+          step={1}
+          value={shownPercent}
+          onChange={(event) => onPercent(Number(event.currentTarget.value))}
+          aria-valuetext={`Keep ${shownPercent} percent`}
+          className="w-full accent-foreground"
+        />
+        <label htmlFor={amountId} className="text-sm">
+          Or type the exact amount to keep
+        </label>
+        <input
+          id={amountId}
+          inputMode="decimal"
+          autoComplete="off"
+          value={amountText}
+          placeholder={split ? split.keepDisplay : "0"}
+          onChange={(event) => onAmount(event.currentTarget.value)}
+          aria-invalid={errors.keep ? true : undefined}
+          aria-describedby={`${amountId}-split`}
+          className="rounded-xl border border-foreground/15 bg-transparent px-3 py-2 font-mono text-sm"
+        />
+        <SplitSummary id={`${amountId}-split`} split={split} isLoading={isSplitLoading} error={errors.keep} />
+      </div>
+
+      <div className="flex flex-col gap-1">
+        <label htmlFor={captionId} className="text-sm font-medium">
+          Your caption for the next person
+        </label>
+        <input
+          id={captionId}
+          value={caption}
+          maxLength={120}
+          onChange={(event) => {
+            setCaption(event.currentTarget.value);
+            backToEdit();
+          }}
+          aria-invalid={errors.caption ? true : undefined}
+          className="rounded-xl border border-foreground/15 bg-transparent px-3 py-2 text-sm"
+        />
+        {errors.caption ? <p className="text-sm text-red-700 dark:text-red-300">{errors.caption}</p> : null}
+      </div>
+
+      <div className="flex flex-col gap-1">
+        <label htmlFor={recipientId} className="text-sm font-medium">
+          Pass it to (GitHub username)
+        </label>
+        <input
+          id={recipientId}
+          value={recipient}
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          placeholder="username"
+          onChange={(event) => {
+            setRecipient(event.currentTarget.value);
+            backToEdit();
+          }}
+          aria-invalid={errors.recipient ? true : undefined}
+          className="rounded-xl border border-foreground/15 bg-transparent px-3 py-2 text-sm"
+        />
+        {errors.recipient ? <p className="text-sm text-red-700 dark:text-red-300">{errors.recipient}</p> : null}
+      </div>
+
+      {step === "review" && preview ? (
+        <div className="flex flex-col gap-2 rounded-xl bg-foreground/5 p-3 text-sm">
+          <p>
+            You keep{" "}
+            <strong>
+              {preview.split.keepDisplay} {preview.split.symbol}
+            </strong>
+            .
+          </p>
+          <p>
+            @{preview.recipient.login} gets{" "}
+            <strong>
+              {preview.split.passDisplay} {preview.split.symbol}
+            </strong>{" "}
+            with your caption.
+          </p>
+          <p className="text-foreground/70">
+            If @{preview.recipient.login} does not claim it by {new Date(preview.expiresAt).toUTCString()}, it comes back to the wallet you sign with.
+          </p>
+          <button type="button" onClick={send} disabled={!canSign || isBusy} className="mt-1 self-start rounded-xl bg-foreground px-5 py-3 font-semibold text-background disabled:opacity-40">
+            {isBusy ? "Passing it on…" : "Sign and pass it on"}
+          </button>
+          {!canSign ? <p className="text-foreground/70">Connect a wallet above first.</p> : null}
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={review}
+          disabled={isBusy || isSplitLoading || !split}
+          className="self-start rounded-xl bg-foreground px-5 py-3 font-semibold text-background disabled:opacity-40"
+        >
+          {isBusy ? "Checking…" : "Review"}
+        </button>
+      )}
+
+      {message ? (
+        <p role="status" aria-live="polite" className="text-sm">
+          {message}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+function SplitSummary({ id, split, isLoading, error }: { id: string; split: PassSplitView | null; isLoading: boolean; error?: string }) {
+  if (error) {
+    return (
+      <p id={id} className="text-sm text-red-700 dark:text-red-300">
+        {error}
+      </p>
+    );
+  }
+  if (!split) {
+    return (
+      <p id={id} className="text-sm text-foreground/70">
+        {isLoading ? "Working out the exact amounts…" : "Enter an amount to keep."}
+      </p>
+    );
+  }
+  return (
+    <p id={id} aria-live="polite" className={`grid grid-cols-2 gap-2 text-sm ${isLoading ? "opacity-60" : ""}`}>
+      <span className="rounded-lg bg-foreground/5 p-2">
+        You keep
+        <strong className="block font-mono">
+          {split.keepDisplay} {split.symbol}
+        </strong>
+      </span>
+      <span className="rounded-lg bg-foreground/5 p-2">
+        Next person gets
+        <strong className="block font-mono">
+          {split.passDisplay} {split.symbol}
+        </strong>
+      </span>
+    </p>
+  );
+}
+
+function withoutField(fields: Record<string, string>, name: string): Record<string, string> {
+  return Object.fromEntries(Object.entries(fields).filter(([key]) => key !== name));
+}
+
+function fieldError(error: unknown, field: string): string {
+  if (error instanceof ApiCallError) return error.body.fields?.[field] ?? error.message;
+  return describeError(error);
+}

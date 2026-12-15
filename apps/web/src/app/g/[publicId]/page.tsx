@@ -65,6 +65,8 @@ function GiftState({ gift, viewer }: { gift: GiftView; viewer: Viewer | null }) 
   const returnTo = `/g/${gift.publicId}`;
   if (gift.status === "funding") return <Notice title="Not ready yet">This gift has not been funded yet. Check back soon.</Notice>;
 
+  if (gift.status === "claimed" && gift.handoff) return <PassedOn gift={gift} handoff={gift.handoff} />;
+
   if (gift.status === "claimed") {
     return (
       <Notice title={gift.viewer === "recipient" ? "You kept it" : "Already claimed"}>
@@ -73,6 +75,11 @@ function GiftState({ gift, viewer }: { gift: GiftView; viewer: Viewer | null }) 
           <a href={explorerTxUrl(gift.claimSignature)} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">
             View the claim
           </a>
+        ) : null}
+        {gift.hasTrail ? (
+          <Link href={`/g/${gift.publicId}/trail`} className="ml-4 underline underline-offset-4">
+            Follow the meme
+          </Link>
         ) : null}
       </Notice>
     );
@@ -98,6 +105,11 @@ function GiftState({ gift, viewer }: { gift: GiftView; viewer: Viewer | null }) 
         <Link href={`/drops/${gift.publicId}`} className="underline underline-offset-4">
           Share the link again
         </Link>
+        {gift.hasTrail ? (
+          <Link href={`/g/${gift.publicId}/trail`} className="ml-4 underline underline-offset-4">
+            Follow the meme
+          </Link>
+        ) : null}
       </Notice>
     );
   }
@@ -111,7 +123,54 @@ function GiftState({ gift, viewer }: { gift: GiftView; viewer: Viewer | null }) 
     );
   }
 
-  return <ClaimPanel publicId={gift.publicId} amountDisplay={gift.amount.display} symbol={gift.amount.symbol} />;
+  if (gift.pendingTransfer) {
+    return <Notice title="Checking the transfer">We&apos;re checking the transfer. You don&apos;t need to send again. Reload this page in a minute.</Notice>;
+  }
+
+  return (
+    <>
+      <ClaimPanel publicId={gift.publicId} amountDisplay={gift.amount.display} symbol={gift.amount.symbol} caption={gift.caption} canPass={gift.canPass} />
+      {gift.hasTrail ? <TrailLink publicId={gift.publicId} /> : null}
+    </>
+  );
+}
+
+/** A claimed gift whose recipient kept part and passed the rest on. Names the next person only to the recipient. */
+function PassedOn({ gift, handoff }: { gift: GiftView; handoff: NonNullable<GiftView["handoff"]> }) {
+  const symbol = gift.amount.symbol;
+  if (gift.viewer !== "recipient" && gift.viewer !== "sender") return <Notice title="Already claimed">This gift has already been claimed.</Notice>;
+  const title = gift.viewer === "recipient" ? "You passed it on" : `@${gift.recipientLogin} passed it on`;
+  return (
+    <Notice title={title}>
+      <span className="mb-2 block">
+        {gift.viewer === "recipient" ? "You kept" : "They kept"} {handoff.keptDisplay} {symbol} and passed {handoff.passedDisplay} {symbol}
+        {handoff.nextLogin ? ` to @${handoff.nextLogin}` : " on"}.
+      </span>
+      <span className="flex flex-wrap gap-x-4 gap-y-1">
+        {handoff.childPublicId ? (
+          <Link href={`/drops/${handoff.childPublicId}`} className="underline underline-offset-4">
+            Share the new link
+          </Link>
+        ) : null}
+        <Link href={`/g/${gift.publicId}/trail`} className="underline underline-offset-4">
+          Follow the meme
+        </Link>
+        {gift.claimSignature ? (
+          <a href={explorerTxUrl(gift.claimSignature)} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">
+            View the transaction
+          </a>
+        ) : null}
+      </span>
+    </Notice>
+  );
+}
+
+function TrailLink({ publicId }: { publicId: string }) {
+  return (
+    <Link href={`/g/${publicId}/trail`} className="self-start text-sm underline underline-offset-4">
+      Follow the meme
+    </Link>
+  );
 }
 
 function Notice({ title, children }: { title: string; children: ReactNode }) {

@@ -393,6 +393,34 @@ describe("passing a gift on", () => {
     await rejectsWith(prepare("creator", first), "claims_paused");
   });
 
+  it("the gift page tells the sender and recipient what was kept and passed, and names the next person only to the recipient", async () => {
+    const first = await h.fundGift("creator", "10000000");
+    const passed = await h.pass("creator", first, passRequest());
+
+    const recipient = await getGiftView(h.db, first, await h.viewer("creator"), h.clock);
+    assert.equal(recipient?.status, "claimed");
+    assert.equal(recipient?.handoff?.keptDisplay, "6000000");
+    assert.equal(recipient?.handoff?.passedDisplay, "4000000");
+    assert.equal(recipient?.handoff?.nextLogin, "developer");
+    assert.equal(recipient?.handoff?.childPublicId, passed.childPublicId);
+    assert.equal(recipient?.hasTrail, true);
+    assert.equal(recipient?.canPass, false);
+
+    const sender = await getGiftView(h.db, first, await h.viewer("friend"), h.clock);
+    assert.equal(sender?.handoff?.passedDisplay, "4000000");
+    assert.equal(sender?.handoff?.nextLogin, undefined, "the original sender is not told who got it next");
+    assert.equal(sender?.handoff?.childPublicId, undefined);
+    assert.equal(sender?.hasTrail, true);
+
+    for (const viewer of [null, await h.viewer("stranger")]) {
+      const outsider = await getGiftView(h.db, first, viewer, h.clock);
+      assert.equal(outsider?.status, "claimed");
+      assert.equal(outsider?.handoff, undefined);
+      assert.equal(outsider?.hasTrail, false);
+      assert.ok(!JSON.stringify(outsider).includes("developer"));
+    }
+  });
+
   it("the passed gift reaches the next person through the normal claim path", async () => {
     const first = await h.fundGift("creator", "10000000");
     const passed = await h.pass("creator", first, passRequest());
