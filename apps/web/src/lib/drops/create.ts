@@ -104,14 +104,17 @@ async function resolveRecipient(deps: DropDeps, viewer: Viewer, login: string): 
  * arrives under two logins (an old name GitHub still redirects), since each account holds one slot.
  */
 async function resolveGuests(deps: DropDeps, viewer: Viewer, logins: readonly string[]): Promise<GithubAccount[]> {
+  if (logins.length === 1) return [await resolveRecipient(deps, viewer, logins[0])];
+  // Looked up together, then checked in list order, so the problem named is always the first on the list.
+  const results = await Promise.allSettled(logins.map((login) => resolveGuest(deps, viewer, login)));
   const guests: GithubAccount[] = [];
-  for (const login of logins) {
-    const account = logins.length === 1 ? await resolveRecipient(deps, viewer, login) : await resolveGuest(deps, viewer, login);
-    if (guests.some((guest) => guest.id === account.id)) {
-      const message = `@${login} is the same GitHub account as another guest.`;
+  for (const [index, result] of results.entries()) {
+    if (result.status === "rejected") throw result.reason;
+    if (guests.some((guest) => guest.id === result.value.id)) {
+      const message = `@${logins[index]} is the same GitHub account as another guest.`;
       throw new DropError("duplicate_recipient", message, { recipients: message });
     }
-    guests.push(account);
+    guests.push(result.value);
   }
   return guests;
 }

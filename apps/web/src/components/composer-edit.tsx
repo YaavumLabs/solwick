@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { AmountEntry } from "@/components/market/AmountEntry";
 import type { AmountMode } from "@/components/market/api";
 import { checkCalculator, equivalentText, priceKey, takeBudget, takeMinimum, type TakenSuggestion } from "@/components/market/calculator";
@@ -46,6 +46,8 @@ export interface EditStepProps {
   readonly onSimulateChange: (checked: boolean) => void;
   /** Asks for the review, with the budget unit in use (tokens while USD entry is off). */
   readonly onReview: (mode: AmountMode) => void;
+  /** Goes up each time the server refuses a review field by field; focus then moves to the first such field. */
+  readonly refusedReviews: number;
 }
 
 /**
@@ -53,7 +55,7 @@ export interface EditStepProps {
  * re-reads as the budget, the guest list or the price changes, so a live price visibly moves the advice.
  */
 export function EditStep(props: EditStepProps) {
-  const { tokens, draft, onDraftChange, errors, isBusy, message, demoControls, simulateChecked, onSimulateChange, onReview } = props;
+  const { tokens, draft, onDraftChange, errors, isBusy, message, demoControls, simulateChecked, onSimulateChange, onReview, refusedReviews } = props;
   const token = tokens.find((candidate) => candidate.symbol === draft.token) ?? tokens[0];
   const symbol = token?.symbol ?? draft.token;
   const referenceName = token?.referenceName ?? symbol;
@@ -72,6 +74,13 @@ export function EditStep(props: EditStepProps) {
   const amountRef = useRef<HTMLInputElement>(null);
   const minimumRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLOListElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const templateErrorId = useId();
+
+  useEffect(() => {
+    if (refusedReviews === 0) return;
+    formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"], [data-error-target="true"]')?.focus();
+  }, [refusedReviews]);
 
   const edit = (next: Draft, area: DraftArea) => {
     onDraftChange(next, area);
@@ -83,6 +92,7 @@ export function EditStep(props: EditStepProps) {
   const take = (taken: TakenSuggestion, target: RefObject<HTMLInputElement | null>) => {
     onDraftChange(withCalculatorFields(draft, taken.fields), "amount");
     setNotice(taken.notice);
+    setGuestNotice(null);
     target.current?.focus();
   };
 
@@ -93,28 +103,31 @@ export function EditStep(props: EditStepProps) {
 
   return (
     <form
+      ref={formRef}
       className="flex flex-col gap-5"
       onSubmit={(event) => {
         event.preventDefault();
-        onReview(check.mode);
+        if (!isBusy) onReview(check.mode);
       }}
     >
       {demoControls ? <SimulatedStaleControl checked={simulateChecked} onChange={onSimulateChange} /> : null}
       {price.state.kind === "loaded" && price.state.price.simulated ? <SimulatedBanner /> : null}
 
       <MemeCard templateId={draft.templateId} caption={draft.caption} altText={draft.altText} />
-      <Field label="Caption" error={errors.caption} hint={`${[...draft.caption].length}/${CAPTION_MAX_LENGTH}`}>
-        <textarea
-          value={draft.caption}
-          onChange={(event) => edit({ ...draft, caption: event.target.value }, "caption")}
-          maxLength={CAPTION_MAX_LENGTH * 2}
-          rows={2}
-          aria-invalid={errors.caption ? true : undefined}
-          className={inputClass}
-          required
-        />
+      <Field label="Caption" error={errors.caption} hint={`${[...draft.caption].length}/${CAPTION_MAX_LENGTH} characters`}>
+        {(control) => (
+          <textarea
+            {...control}
+            value={draft.caption}
+            onChange={(event) => edit({ ...draft, caption: event.target.value }, "caption")}
+            maxLength={CAPTION_MAX_LENGTH * 2}
+            rows={2}
+            className={inputClass}
+            required
+          />
+        )}
       </Field>
-      <fieldset className="flex flex-col gap-2">
+      <fieldset className="flex flex-col gap-2" aria-describedby={errors.templateId ? templateErrorId : undefined}>
         <legend className="text-sm font-medium">Card</legend>
         <div className="grid grid-cols-4 gap-2">
           {MEME_TEMPLATES.map((template) => (
@@ -134,10 +147,14 @@ export function EditStep(props: EditStepProps) {
             </label>
           ))}
         </div>
-        {errors.templateId ? <p className={errorClass}>{errors.templateId}</p> : null}
+        <p id={templateErrorId} aria-live="polite" className={errors.templateId ? errorClass : "sr-only"}>
+          {errors.templateId}
+        </p>
       </fieldset>
       <Field label="Image description (optional)" error={errors.altText} hint="Read aloud by screen readers">
-        <input value={draft.altText} onChange={(event) => edit({ ...draft, altText: event.target.value }, "altText")} className={inputClass} />
+        {(control) => (
+          <input {...control} value={draft.altText} onChange={(event) => edit({ ...draft, altText: event.target.value }, "altText")} className={inputClass} />
+        )}
       </Field>
 
       <GuestList
@@ -154,13 +171,15 @@ export function EditStep(props: EditStepProps) {
 
       {tokens.length > 1 ? (
         <Field label="Token" error={errors.token}>
-          <select value={draft.token} onChange={(event) => edit({ ...draft, token: event.target.value }, "amount")} className={inputClass}>
-            {tokens.map((option) => (
-              <option key={option.symbol} value={option.symbol}>
-                {option.symbol}
-              </option>
-            ))}
-          </select>
+          {(control) => (
+            <select {...control} value={draft.token} onChange={(event) => edit({ ...draft, token: event.target.value }, "amount")} className={inputClass}>
+              {tokens.map((option) => (
+                <option key={option.symbol} value={option.symbol}>
+                  {option.symbol}
+                </option>
+              ))}
+            </select>
+          )}
         </Field>
       ) : null}
 
@@ -204,7 +223,12 @@ export function EditStep(props: EditStepProps) {
       <WhyThisAmount symbol={symbol} referenceName={referenceName} price={shownPrice} preview={view?.preview ?? null} />
       <CoinGeckoAttribution />
 
-      <button type="submit" disabled={isBusy} className="min-h-11 rounded-xl bg-foreground px-5 py-3 font-semibold text-background disabled:opacity-40">
+      <button
+        type="submit"
+        data-step-focus
+        aria-disabled={isBusy || undefined}
+        className="min-h-11 rounded-xl bg-foreground px-5 py-3 font-semibold text-background aria-disabled:opacity-40"
+      >
         {isBusy ? "Checking…" : "Review"}
       </button>
       {message ? (

@@ -159,6 +159,17 @@ export function withCalculatorFields(draft: Draft, fields: CalculatorFields): Dr
 
 const guestsText = (count: number): string => `${count} ${count === 1 ? "guest" : "guests"}`;
 
+/**
+ * The guest row a server error names ("@login: reason"), so only that input is marked invalid; null when the
+ * error is about the list as a whole.
+ */
+export function guestInError(error: string | null, guests: readonly string[]): number | null {
+  const named = error?.match(/^@([^:\s]+):/)?.[1]?.toLowerCase();
+  if (!named) return null;
+  const index = guests.findIndex((guest) => guest.trim().replace(/^@/, "").toLowerCase() === named);
+  return index === -1 ? null : index;
+}
+
 /** "Change guest list" asks the sender to choose who to remove; the app never trims the list itself. */
 export function guestListNotice(current: number, suggested: number): string {
   if (suggested >= current) return "Your guest list already fits your budget.";

@@ -2,7 +2,7 @@
 
 import { useWallet } from "@solana/wallet-adapter-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import type { AmountMode } from "@/components/market/api";
 import { WalletProviders } from "@/components/wallet-provider";
 import { signInHref } from "@/components/sign-in-status";
@@ -19,6 +19,8 @@ export type { TokenOption } from "./composer-state";
 type Step = "edit" | "review" | "funding";
 
 const DRAFT_KEY = "meme-drops:draft:v1";
+/** Gift and operation ids, as the server hands them out; anything else in storage is ignored. */
+const SAVED_ID = /^[A-Za-z0-9_-]{22}$/;
 const PENDING_KEY = "meme-drops:pending-fund:v1";
 
 /** The server error fields each part of the form answers. */
@@ -69,7 +71,8 @@ function readPending(): PendingFunding | null {
   const saved = readJson(PENDING_KEY);
   if (saved === null || typeof saved !== "object") return null;
   const { operationId, publicId } = saved as Record<string, unknown>;
-  return typeof operationId === "string" && typeof publicId === "string" ? { operationId, publicId } : null;
+  const valid = (value: unknown): value is string => typeof value === "string" && SAVED_ID.test(value);
+  return valid(operationId) && valid(publicId) ? { operationId, publicId } : null;
 }
 
 function ComposerSteps({ tokens, demoControls }: ComposerProps) {
@@ -92,8 +95,19 @@ function ComposerSteps({ tokens, demoControls }: ComposerProps) {
   const [needsSignIn, setNeedsSignIn] = useState(false);
   const [isBusy, setIsBusy] = useState(Boolean(startup));
   const [refreshing, setRefreshing] = useState(false);
+  // Counts reviews the server refused field by field, so the form can move focus to the first one.
+  const [refusedReviews, setRefusedReviews] = useState(0);
   // Kept until the funding is known to have failed, so a retry after a lost response cannot fund twice.
   const fundKey = useRef<string | null>(null);
+  // Each step names where focus lands when it opens, so keyboard and screen reader users are not sent back to the top.
+  const stepRoot = useRef<HTMLDivElement>(null);
+  const shownStep = useRef<Step>(step);
+
+  useEffect(() => {
+    if (shownStep.current === step) return;
+    shownStep.current = step;
+    stepRoot.current?.querySelector<HTMLElement>("[data-step-focus]")?.focus();
+  }, [step]);
 
   const remember = (next: PendingFunding | null) => {
     setPending(next);
@@ -163,7 +177,10 @@ function ComposerSteps({ tokens, demoControls }: ComposerProps) {
       fundKey.current = null;
       setStep("review");
     } catch (error) {
-      if (error instanceof ApiCallError && error.body.fields) setErrors({ ...error.body.fields });
+      if (error instanceof ApiCallError && error.body.fields) {
+        setErrors({ ...error.body.fields });
+        setRefusedReviews((count) => count + 1);
+      }
       setMessage(describeError(error));
     } finally {
       setIsBusy(false);
@@ -176,6 +193,8 @@ function ComposerSteps({ tokens, demoControls }: ComposerProps) {
     setIsBusy(true);
     setRefreshing(true);
     setMessage(null);
+    // Cleared first, so the same outcome twice is still announced, and a failure never sits beside an old success.
+    setNotice(null);
     try {
       const result = await postJson<DropPreview>("/api/drops/preview", reviewed);
       // A new amount is a new request: it must not reuse the key of an attempt for the old amount.
@@ -192,7 +211,7 @@ function ComposerSteps({ tokens, demoControls }: ComposerProps) {
   };
 
   const checkAgain = async () => {
-    if (!pending) return;
+    if (isBusy || !pending) return;
     setIsBusy(true);
     try {
       finishFunding(await waitForOperation(pending.operationId, 3), pending.publicId);
@@ -229,7 +248,7 @@ function ComposerSteps({ tokens, demoControls }: ComposerProps) {
   };
 
   const fund = async () => {
-    if (!publicKey || !signTransaction || !reviewed || !preview) return;
+    if (isBusy || !publicKey || !signTransaction || !reviewed || !preview) return;
     setIsBusy(true);
     setMessage(null);
     setNotice(null);
@@ -251,27 +270,12 @@ function ComposerSteps({ tokens, demoControls }: ComposerProps) {
     }
   };
 
+  const token = preview ? tokens.find((candidate) => candidate.symbol === preview.token.symbol) : undefined;
+  let body;
   if (step === "funding") {
-    return (
-      <section aria-live="polite" className="flex flex-col gap-4 rounded-3xl border border-foreground/15 p-6">
-        <h2 className="text-xl font-semibold">Funding your gift</h2>
-        <p className="text-foreground/75">{message}</p>
-        {needsSignIn ? (
-          <a href={signInHref("/send")} className="w-fit rounded-xl bg-foreground px-4 py-2 text-sm font-semibold text-background">
-            Sign in with GitHub
-          </a>
-        ) : (
-          <button type="button" onClick={checkAgain} disabled={isBusy || !pending} className="min-h-11 w-fit rounded-xl border border-foreground/30 px-4 py-2 text-sm font-semibold disabled:opacity-40">
-            {isBusy ? "Checking…" : "Check again"}
-          </button>
-        )}
-      </section>
-    );
-  }
-
-  if (step === "review" && preview) {
-    const token = tokens.find((candidate) => candidate.symbol === preview.token.symbol);
-    return (
+    body = <FundingStep message={message} needsSignIn={needsSignIn} canCheck={!isBusy && Boolean(pending)} isBusy={isBusy} onCheck={() => void checkAgain()} />;
+  } else if (step === "review" && preview) {
+    body = (
       <ReviewStep
         preview={preview}
         referenceName={token?.referenceName ?? preview.token.symbol}
@@ -289,10 +293,9 @@ function ComposerSteps({ tokens, demoControls }: ComposerProps) {
         onRefresh={() => void refreshReview()}
       />
     );
-  }
-
-  return (
-    <EditStep
+  } else {
+    body = (
+      <EditStep
       tokens={tokens}
       draft={draft}
       onDraftChange={updateDraft}
@@ -303,6 +306,51 @@ function ComposerSteps({ tokens, demoControls }: ComposerProps) {
       simulateChecked={simulateChecked}
       onSimulateChange={setSimulateChecked}
       onReview={(mode) => void review(mode)}
+      refusedReviews={refusedReviews}
     />
+    );
+  }
+  return (
+    <div ref={stepRoot} className="contents">
+      {body}
+    </div>
+  );
+}
+
+interface FundingStepProps {
+  readonly message: string | null;
+  readonly needsSignIn: boolean;
+  readonly canCheck: boolean;
+  readonly isBusy: boolean;
+  readonly onCheck: () => void;
+}
+
+/** Waiting on the network. Focus lands on the heading, which carries the current status as its description. */
+function FundingStep({ message, needsSignIn, canCheck, isBusy, onCheck }: FundingStepProps) {
+  const statusId = useId();
+  return (
+    <section aria-labelledby={`${statusId}-title`} className="flex flex-col gap-4 rounded-3xl border border-foreground/15 p-6">
+      <h2 id={`${statusId}-title`} tabIndex={-1} data-step-focus aria-describedby={statusId} className="text-xl font-semibold focus:outline-none">
+        Funding your gift
+      </h2>
+      {/* Always present while funding, so each new status is announced. */}
+      <p id={statusId} role="status" className="text-foreground/75">
+        {message}
+      </p>
+      {needsSignIn ? (
+        <a href={signInHref("/send")} className="w-fit rounded-xl bg-foreground px-4 py-2 text-sm font-semibold text-background">
+          Sign in with GitHub
+        </a>
+      ) : (
+        <button
+          type="button"
+          onClick={canCheck ? onCheck : undefined}
+          aria-disabled={!canCheck || undefined}
+          className="min-h-11 w-fit rounded-xl border border-foreground/30 px-4 py-2 text-sm font-semibold aria-disabled:opacity-40"
+        >
+          {isBusy ? "Checking…" : "Check again"}
+        </button>
+      )}
+    </section>
   );
 }

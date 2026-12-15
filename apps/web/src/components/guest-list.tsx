@@ -5,7 +5,7 @@ import { CheckIcon, WarningIcon } from "@/components/market/icons";
 import { BUTTON, CARD, FOCUS_RING, HINT, NOTICE } from "@/components/market/styles";
 import { MAX_RAIN_GUESTS } from "@/lib/drops/compose";
 import { errorClass, inputClass } from "./composer-fields";
-import type { GiftKind } from "./composer-state";
+import { guestInError, type GiftKind } from "./composer-state";
 
 export interface GuestListProps {
   readonly kind: GiftKind;
@@ -27,9 +27,10 @@ export interface GuestListProps {
  * budget equally. Rows are only ever added or removed by the sender.
  */
 export function GuestList(props: GuestListProps) {
-  const { kind, onKindChange, error, notice } = props;
+  const { kind, guests, onKindChange, error, notice } = props;
   const id = useId();
   const errorId = `${id}-error`;
+  const noticeId = `${id}-notice`;
 
   return (
     <fieldset className={`${CARD} flex flex-col gap-4`}>
@@ -45,18 +46,25 @@ export function GuestList(props: GuestListProps) {
         />
       </div>
 
-      {kind === "single" ? (
-        <SingleGuest {...props} errorId={error ? errorId : undefined} />
-      ) : (
-        <RainGuests {...props} errorId={error ? errorId : undefined} />
-      )}
-
+      {/* Not a live region: it appears only with "Change guest list", which moves focus to the list it describes. */}
       {notice ? (
-        <p role="status" className={NOTICE}>
+        <p id={noticeId} className={NOTICE}>
           <WarningIcon />
           <span>{notice}</span>
         </p>
       ) : null}
+
+      {kind === "single" ? (
+        <SingleGuest {...props} errorId={error ? errorId : undefined} />
+      ) : (
+        <RainGuests
+          {...props}
+          errorId={error ? errorId : undefined}
+          errorRow={guestInError(error, guests)}
+          noticeId={notice ? noticeId : undefined}
+        />
+      )}
+
       {/* Always present, so a new error is announced as it appears. */}
       <p id={errorId} aria-live="polite" className={error ? errorClass : "sr-only"}>
         {error}
@@ -91,8 +99,19 @@ function SingleGuest({ guests, onGuestChange, errorId }: GuestListProps & { read
   );
 }
 
-function RainGuests({ guests, onGuestChange, onAdd, onRemove, listRef, errorId }: GuestListProps & { readonly errorId?: string }) {
+interface RainGuestsProps extends GuestListProps {
+  /** Set while there is an error to point at. */
+  readonly errorId?: string;
+  /** The row the error names, or null when it is about the whole list. */
+  readonly errorRow: number | null;
+  /** Set while the "Change guest list" notice is shown. */
+  readonly noticeId?: string;
+}
+
+function RainGuests({ guests, onGuestChange, onAdd, onRemove, listRef, errorId, errorRow, noticeId }: RainGuestsProps) {
   const id = useId();
+  // An error about the list as a whole describes the list; an error naming one guest marks only that row.
+  const listError = errorId !== undefined && errorRow === null;
   const inputs = useRef<(HTMLInputElement | null)[]>([]);
   const addButton = useRef<HTMLButtonElement>(null);
   // After adding or removing a row, focus moves to where the sender is working, not back to the page top.
@@ -112,10 +131,19 @@ function RainGuests({ guests, onGuestChange, onAdd, onRemove, listRef, errorId }
         Each guest gets an equal share and claims it by signing in with that GitHub account. Nobody else sees who
         is on the list.
       </p>
-      <ol ref={listRef} tabIndex={-1} aria-label="Guest list" className={`flex flex-col gap-3 rounded-xl ${FOCUS_RING}`}>
+      <ol
+        ref={listRef}
+        role="list"
+        tabIndex={-1}
+        aria-label="Guest list"
+        aria-describedby={[`${id}-hint`, noticeId, listError ? errorId : undefined].filter(Boolean).join(" ")}
+        data-error-target={listError ? "true" : undefined}
+        className={`flex flex-col gap-3 rounded-xl ${FOCUS_RING}`}
+      >
         {guests.map((guest, index) => {
           const inputId = `${id}-guest-${index}`;
           const login = guest.trim().replace(/^@/, "");
+          const invalid = errorId !== undefined && errorRow === index;
           return (
             <li key={index} className="flex flex-col gap-1">
               <label htmlFor={inputId} className="text-sm font-medium">
@@ -132,15 +160,17 @@ function RainGuests({ guests, onGuestChange, onAdd, onRemove, listRef, errorId }
                   placeholder={index === 0 ? "octocat" : undefined}
                   autoComplete="off"
                   spellCheck={false}
-                  aria-describedby={[`${id}-hint`, errorId].filter(Boolean).join(" ")}
-                  aria-invalid={errorId ? true : undefined}
+                  aria-describedby={invalid ? errorId : undefined}
+                  aria-invalid={invalid || undefined}
                   className={`${inputClass} flex-1`}
                 />
                 <button
                   type="button"
                   onClick={() => {
                     onRemove(index);
-                    focusRow.current = Math.max(0, index - 1);
+                    // The last row is only emptied, so the list keeps its length: focus it now, not after a change.
+                    if (guests.length > 1) focusRow.current = Math.max(0, index - 1);
+                    else inputs.current[0]?.focus();
                   }}
                   aria-label={`Remove guest ${index + 1}${login ? ` (@${login})` : ""}`}
                   className={BUTTON}
@@ -170,7 +200,7 @@ function RainGuests({ guests, onGuestChange, onAdd, onRemove, listRef, errorId }
         >
           Add a guest
         </button>
-        <span id={`${id}-count`} className={HINT}>
+        <span id={`${id}-count`} role="status" className={HINT}>
           {guests.length} of {MAX_RAIN_GUESTS} guests{full ? ", the most Token Rain takes" : ""}
         </span>
       </div>

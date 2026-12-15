@@ -107,13 +107,21 @@ describe("checkReviewedUnits", () => {
     assert.doesNotThrow(() => checkReviewedUnits(quote, FIVE_DOLLARS_UNITS, token));
   });
 
-  it("refuses with the new amount when the price moved since the review, or no amount was reviewed", async () => {
+  it("refuses with the new amount when the price moved since the review", async () => {
     const quote = await quoteBudget(fakeMarket(priceView({ priceUsd: "0.00000188" })), token, usd("5"), 1, false);
     assert.throws(
       () => checkReviewedUnits(quote, FIVE_DOLLARS_UNITS, token),
       (error: unknown) => error instanceof DropError && error.code === "price_changed" && /2659574\.46808/.test(error.message),
     );
-    assert.throws(() => checkReviewedUnits(quote, null, token), (error: unknown) => error instanceof DropError && error.code === "price_changed");
+  });
+
+  it("asks for the reviewed amount, without blaming the price, when a USD funding arrives without one", async () => {
+    const quote = await quoteBudget(fakeMarket(), token, usd("5"), 1, false);
+    assert.throws(
+      () => checkReviewedUnits(quote, null, token),
+      (error: unknown) =>
+        error instanceof DropError && error.code === "invalid_input" && !/price moved/.test(error.message) && "amount" in (error.fields ?? {}),
+    );
   });
 });
 

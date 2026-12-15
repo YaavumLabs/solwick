@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { FOCUS_RING } from "@/components/market/styles";
 
 /** Form pieces shared by the composer's steps. */
@@ -12,16 +12,44 @@ export const inputClass = [
 
 export const errorClass = "text-sm font-medium text-red-700 dark:text-red-300";
 
-export function Field({ label, error, hint, children }: { label: string; error?: string; hint?: string; children: ReactNode }) {
+/** What a Field hands its control: the id its label points at, and the hint and error that describe it. */
+export interface FieldControl {
+  readonly id: string;
+  readonly "aria-describedby": string | undefined;
+  readonly "aria-invalid": true | undefined;
+}
+
+export interface FieldProps {
+  readonly label: string;
+  readonly error?: string;
+  readonly hint?: string;
+  readonly children: (control: FieldControl) => ReactNode;
+}
+
+/** A labelled control. The hint and the error describe it rather than join its name, so the name stays put. */
+export function Field({ label, error, hint, children }: FieldProps) {
+  const id = useId();
+  const hintId = `${id}-hint`;
+  const errorId = `${id}-error`;
+  const describedBy = [hint ? hintId : null, error ? errorId : null].filter(Boolean).join(" ") || undefined;
   return (
-    <label className="flex flex-col gap-1">
-      <span className="flex justify-between gap-3 text-sm font-medium">
-        {label}
-        {hint ? <span className="font-normal text-foreground/70">{hint}</span> : null}
-      </span>
-      {children}
-      {error ? <span className={errorClass}>{error}</span> : null}
-    </label>
+    <div className="flex flex-col gap-1">
+      <div className="flex justify-between gap-3 text-sm">
+        <label htmlFor={id} className="font-medium">
+          {label}
+        </label>
+        {hint ? (
+          <span id={hintId} className="text-foreground/70">
+            {hint}
+          </span>
+        ) : null}
+      </div>
+      {children({ id, "aria-describedby": describedBy, "aria-invalid": error ? true : undefined })}
+      {/* Always present, so a new error is announced as it appears. */}
+      <p id={errorId} aria-live="polite" className={error ? errorClass : "sr-only"}>
+        {error}
+      </p>
+    </div>
   );
 }
 

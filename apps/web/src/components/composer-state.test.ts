@@ -5,6 +5,7 @@ import {
   emptyDraft,
   fundRequest,
   guestCount,
+  guestInError,
   guestListNotice,
   previewRequest,
   refreshNotice,
@@ -160,5 +161,20 @@ describe("notices", () => {
       refreshNotice({ units: "100", amountDisplay: "0.001" }, { units: "90", amountDisplay: "0.0009" }, "DEMO-BONK"),
       "The price moved. Your budget now buys 0.0009 DEMO-BONK, not 0.001. Check the new amount before funding.",
     );
+  });
+});
+
+describe("guestInError", () => {
+  it("finds the row an error names, ignoring case and a leading @", () => {
+    const guests = ["ann", "@Bob", "cat"];
+    assert.equal(guestInError("@bob: No GitHub account has that username.", guests), 1);
+    assert.equal(guestInError("@CAT: That is an organization.", guests), 2);
+  });
+
+  it("names no row for an error about the list as a whole, an unknown login or no error", () => {
+    const guests = ["ann", "bob"];
+    assert.equal(guestInError("Token Rain takes at most 4 guests.", guests), null);
+    assert.equal(guestInError("@dan: No GitHub account has that username.", guests), null);
+    assert.equal(guestInError(null, guests), null);
   });
 });

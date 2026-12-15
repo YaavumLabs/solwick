@@ -40,9 +40,15 @@ export function ReviewStep(props: ReviewStepProps) {
   const hasRemainder = preview.remainderUnits !== "0";
   const usd = preview.usd;
   const guestNames = preview.guests.map((guest) => `@${guest.login}`).join(", ");
+  const ids = useId();
+  const canPress = !isBusy;
+  const fundReady = canFund && canPress;
 
   return (
-    <section className="flex flex-col gap-5" aria-label="Review your gift">
+    <section className="flex flex-col gap-5" aria-labelledby={`${ids}-title`}>
+      <h2 id={`${ids}-title`} tabIndex={-1} data-step-focus className="text-xl font-semibold focus:outline-none">
+        Review your gift
+      </h2>
       <DevnetLabel />
       {preview.price?.simulated ? <SimulatedBanner /> : null}
       <MemeCard templateId={preview.templateId} caption={preview.caption} altText={preview.altText} />
@@ -93,18 +99,30 @@ export function ReviewStep(props: ReviewStepProps) {
 
       <div className="flex flex-wrap items-center gap-3">
         <WalletButton />
+        {/* aria-disabled, not disabled: the button keeps focus while busy, and says why it cannot be pressed. */}
         <button
           type="button"
-          onClick={onFund}
-          disabled={!canFund || isBusy}
-          className="min-h-11 rounded-xl bg-foreground px-5 py-3 font-semibold text-background disabled:opacity-40"
+          onClick={fundReady ? onFund : undefined}
+          aria-disabled={!fundReady || undefined}
+          aria-describedby={canFund ? undefined : `${ids}-wallet`}
+          className="min-h-11 rounded-xl bg-foreground px-5 py-3 font-semibold text-background aria-disabled:opacity-40"
         >
           {isBusy && !refreshing ? "Waiting for wallet…" : "Fund gift"}
         </button>
-        <button type="button" onClick={onEdit} disabled={isBusy} className="min-h-11 text-sm underline underline-offset-4">
+        <button
+          type="button"
+          onClick={canPress ? onEdit : undefined}
+          aria-disabled={!canPress || undefined}
+          className="min-h-11 min-w-11 px-3 text-sm underline underline-offset-4 aria-disabled:opacity-40"
+        >
           Edit
         </button>
       </div>
+      {canFund ? null : (
+        <p id={`${ids}-wallet`} className="text-sm text-foreground/75">
+          Connect a Solana wallet to fund the gift.
+        </p>
+      )}
       {message ? (
         <p role="alert" className={errorClass}>
           {message}
@@ -145,9 +163,9 @@ function PriceUsed({ preview, referenceName, refreshing, notice, onRefresh }: Pr
   const fresh = price !== null && price.freshness.fresh;
   return (
     <section aria-labelledby={headingId} className={`${CARD} flex flex-col gap-2 text-sm`}>
-      <h2 id={headingId} className="text-base font-semibold">
+      <h3 id={headingId} className="text-base font-semibold">
         Price used
-      </h2>
+      </h3>
       {price ? (
         <>
           <p>

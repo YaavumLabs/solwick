@@ -105,6 +105,10 @@ export async function quoteBudget(
  */
 export function checkReviewedUnits(quote: BudgetQuote, reviewedUnits: bigint | null, token: DropToken): void {
   if (reviewedUnits === quote.split.totalUnits) return;
+  if (reviewedUnits === null) {
+    const message = "Send the exact token amount from your review, so the wallet signs only what you saw.";
+    throw new DropError("invalid_input", message, { amount: message });
+  }
   const now = formatTokenAmount(quote.split.totalUnits, token.decimals);
   const message = `The price moved since your review. Your budget now buys ${now} ${token.symbol}. Review the new amount before funding.`;
   throw new DropError("price_changed", message, { amount: message });
