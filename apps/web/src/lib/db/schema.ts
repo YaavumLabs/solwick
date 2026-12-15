@@ -1,7 +1,12 @@
 import type { Queryable } from "./types";
 
 /**
- * The M2 schema, with Token Rain's guest lists from M4. `CREATE ... IF NOT EXISTS` keeps it safe to run again; `pnpm db:migrate` applies it.
+ * The schema. `CREATE ... IF NOT EXISTS` keeps it safe to run again; `pnpm db:migrate` applies it. The
+ * `ALTER` statements bring a database created by an earlier milestone up to date, and do nothing on a new one.
+ *
+ * M3 adds passing a gift on: a child gift records its parent and depth, a `pass` operation records the
+ * child it funds, and a `handoff` row is written only once the chain confirms the split. M4 adds Token
+ * Rain guest lists (`mode 'rain'`, one slot per account).
  *
  * Money is stored in integer base units as NUMERIC(20,0), which holds every u64 exactly, and is read
  * back as text so it never passes through a float. A gift is called `meme_drop` because DROP is an SQL
@@ -64,6 +69,7 @@ CREATE TABLE IF NOT EXISTS meme_drop (
   drop_address TEXT NOT NULL UNIQUE,
   vault_address TEXT NOT NULL,
   parent_drop_id BIGINT REFERENCES meme_drop(id),
+  depth SMALLINT NOT NULL DEFAULT 0 CHECK (depth BETWEEN 0 AND 5),
   asset_id BIGINT NOT NULL REFERENCES asset(id),
   sender_identity_id BIGINT NOT NULL REFERENCES identity(id),
   funder_wallet TEXT NOT NULL,
@@ -118,9 +124,10 @@ CREATE TABLE IF NOT EXISTS handoff (
 CREATE TABLE IF NOT EXISTS operation (
   id TEXT PRIMARY KEY CHECK (id ~ '^[A-Za-z0-9_-]{16,64}$'),
   idempotency_key TEXT NOT NULL UNIQUE,
-  kind TEXT NOT NULL CHECK (kind IN ('fund', 'claim')),
+  kind TEXT NOT NULL CHECK (kind IN ('fund', 'claim', 'pass')),
   identity_id BIGINT NOT NULL REFERENCES identity(id),
   drop_id BIGINT NOT NULL REFERENCES meme_drop(id),
+  child_drop_id BIGINT REFERENCES meme_drop(id),
   slot_index SMALLINT CHECK (slot_index BETWEEN 0 AND 99),
   wallet TEXT NOT NULL,
   request_digest TEXT NOT NULL,
@@ -136,6 +143,19 @@ CREATE TABLE IF NOT EXISTS operation (
 );
 CREATE INDEX IF NOT EXISTS operation_drop_idx ON operation (drop_id);
 CREATE INDEX IF NOT EXISTS operation_identity_idx ON operation (identity_id, created_at);
+
+ALTER TABLE meme_drop ADD COLUMN IF NOT EXISTS depth SMALLINT NOT NULL DEFAULT 0 CHECK (depth BETWEEN 0 AND 5);
+ALTER TABLE meme_drop DROP CONSTRAINT IF EXISTS meme_drop_parent_depth_check;
+ALTER TABLE meme_drop ADD CONSTRAINT meme_drop_parent_depth_check CHECK ((parent_drop_id IS NULL) = (depth = 0));
+CREATE INDEX IF NOT EXISTS meme_drop_parent_idx ON meme_drop (parent_drop_id);
+
+ALTER TABLE operation ADD COLUMN IF NOT EXISTS child_drop_id BIGINT REFERENCES meme_drop(id);
+ALTER TABLE operation DROP CONSTRAINT IF EXISTS operation_kind_check;
+ALTER TABLE operation ADD CONSTRAINT operation_kind_check CHECK (kind IN ('fund', 'claim', 'pass'));
+ALTER TABLE operation DROP CONSTRAINT IF EXISTS operation_child_check;
+ALTER TABLE operation ADD CONSTRAINT operation_child_check CHECK ((kind = 'pass') = (child_drop_id IS NOT NULL));
+CREATE INDEX IF NOT EXISTS operation_child_idx ON operation (child_drop_id);
+CREATE UNIQUE INDEX IF NOT EXISTS operation_slot_in_flight_idx ON operation (drop_id, slot_index) WHERE kind IN ('claim', 'pass') AND state IN ('cosigning', 'submitted');
 `;
 
 /** Runs the statements one at a time, since a prepared query may hold only one. */

@@ -1,6 +1,7 @@
 import type { Viewer } from "../auth/session";
-import { findDropByPublicId } from "../db/drop-store";
+import { findDropById, findDropByPublicId, findHandoffForSlot, hasOpenOperationFor, type DropRecord, type GuestSlotRecord } from "../db/drop-store";
 import type { Queryable } from "../db/types";
+import { canPassAtDepth } from "../solana/codec";
 import { formatTokenAmount } from "./amount";
 import { CLAIM_CUTOFF_MS } from "./deps";
 import { isPublicId } from "./inputs";
@@ -51,6 +52,26 @@ export interface GiftView {
   readonly recipientLogin?: string;
   /** Only for the sender: every guest in roster order and whether they claimed. */
   readonly guests?: readonly { readonly login: string; readonly claimed: boolean }[];
+  /** How many times the tokens were passed on before reaching this gift. 0 for a gift funded from a wallet. */
+  readonly depth: number;
+  /** The recipient may keep some and pass the rest on: the gift is claimable and below the depth cap. */
+  readonly canPass: boolean;
+  /** The recipient sent a claim or pass that the network has not settled yet. */
+  readonly pendingTransfer: boolean;
+  /** What happened when the recipient passed part on. Only for the sender and the recipient. */
+  readonly handoff?: GiftHandoff;
+  /** This gift is part of a trail (it came from one, or was passed on) and the viewer took part in it. */
+  readonly hasTrail: boolean;
+}
+
+export interface GiftHandoff {
+  readonly keptUnits: string;
+  readonly passedUnits: string;
+  readonly keptDisplay: string;
+  readonly passedDisplay: string;
+  /** Only for the recipient, who chose them. */
+  readonly nextLogin?: string;
+  readonly childPublicId?: string;
 }
 
 export async function getGiftView(db: Queryable, publicId: string, viewer: Viewer | null, now: Date): Promise<GiftView | null> {
@@ -72,6 +93,16 @@ export async function getGiftView(db: Queryable, publicId: string, viewer: Viewe
   else if (viewer) role = "other";
   const isRain = drop.slots.length > 1;
   const claimSignature = isRain ? (role === "recipient" ? (ownSlot?.claimSignature ?? null) : null) : drop.slot.claimSignature;
+
+  const participant = role === "sender" || role === "recipient";
+  // A guest sees what happened to their own share. The sender of a one-person gift sees its only slot; the
+  // sender of a Token Rain follows each guest's share on the trail page instead.
+  const handoffSlot = role === "recipient" ? ownSlot : role === "sender" && !isRain ? drop.slot : null;
+  const handoff = handoffSlot?.status === "claimed" ? await handoffView(db, drop, handoffSlot, role === "recipient") : undefined;
+  const ownSlotOpen = ownSlot?.status === "reserved";
+  const pendingTransfer =
+    viewer !== null && role === "recipient" && ownSlotOpen && status === "claimable" && (await hasOpenOperationFor(db, drop.id, viewer.identityId));
+  const passedOn = handoff !== undefined || (role === "sender" && isRain && (await anySlotPassedOn(db, drop)));
 
   return {
     publicId: drop.publicId,
@@ -103,5 +134,32 @@ export async function getGiftView(db: Queryable, publicId: string, viewer: Viewe
           guests: drop.slots.map((slot) => ({ login: slot.recipientLogin, claimed: slot.status === "claimed" })),
         }
       : {}),
+    depth: drop.depth,
+    // A Token Rain guest passes on only their own share, so this looks at their slot, not the whole gift.
+    canPass: role === "recipient" && ownSlotOpen && status === "claimable" && !pendingTransfer && canPassAtDepth(drop.depth),
+    pendingTransfer,
+    ...(handoff ? { handoff } : {}),
+    hasTrail: participant && (drop.parentDropId !== null || passedOn),
+  };
+}
+
+/** Whether any guest of this gift passed part of their share on. */
+async function anySlotPassedOn(db: Queryable, drop: DropRecord): Promise<boolean> {
+  for (const slot of drop.slots) {
+    if (slot.status === "claimed" && (await findHandoffForSlot(db, slot.id))) return true;
+  }
+  return false;
+}
+
+async function handoffView(db: Queryable, drop: DropRecord, slot: GuestSlotRecord, forRecipient: boolean): Promise<GiftHandoff | undefined> {
+  const handoff = await findHandoffForSlot(db, slot.id);
+  if (!handoff) return undefined;
+  const child = forRecipient && handoff.childDropId ? await findDropById(db, handoff.childDropId) : null;
+  return {
+    keptUnits: handoff.keptUnits.toString(),
+    passedUnits: handoff.passedUnits.toString(),
+    keptDisplay: formatTokenAmount(handoff.keptUnits, drop.asset.decimals),
+    passedDisplay: formatTokenAmount(handoff.passedUnits, drop.asset.decimals),
+    ...(child ? { nextLogin: child.slot.recipientLogin, childPublicId: child.publicId } : {}),
   };
 }

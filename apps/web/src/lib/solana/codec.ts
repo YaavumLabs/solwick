@@ -7,12 +7,18 @@ import { PublicKey } from "@solana/web3.js";
  * Borsh: little-endian integers, a byte for a bool, 32 bytes for a public key, fixed arrays inline.
  */
 
-const CREATE_DROP_DISCRIMINATOR = Uint8Array.of(157, 142, 145, 247, 92, 73, 59, 48);
-const CLAIM_DISCRIMINATOR = Uint8Array.of(62, 198, 214, 193, 213, 159, 108, 210);
+export const CREATE_DROP_DISCRIMINATOR = Uint8Array.of(157, 142, 145, 247, 92, 73, 59, 48);
+export const CLAIM_DISCRIMINATOR = Uint8Array.of(62, 198, 214, 193, 213, 159, 108, 210);
+export const CLAIM_AND_PASS_DISCRIMINATOR = Uint8Array.of(13, 151, 176, 133, 54, 228, 158, 112);
+export const REFUND_EXPIRED_DISCRIMINATOR = Uint8Array.of(118, 153, 164, 244, 40, 128, 242, 250);
 const MEME_DROP_DISCRIMINATOR = Uint8Array.of(2, 11, 52, 131, 78, 19, 43, 188);
 
 /** Matches `MAX_SLOTS` in the program. */
 export const MAX_SLOTS = 100;
+/** Matches `MAX_DEPTH` in the program: how many times a gift can be passed on. A gift at this depth can still be kept. */
+export const MAX_DEPTH = 5;
+/** Whether a gift at this depth may still be passed on, by the program's rule `depth < MAX_DEPTH`. */
+export const canPassAtDepth = (depth: number): boolean => depth < MAX_DEPTH;
 export const DROP_ID_LENGTH = 16;
 export const COMMITMENT_LENGTH = 32;
 /** 8-byte discriminator plus the fields of `MemeDrop`. */
@@ -82,6 +88,46 @@ export function encodeClaim(slot: number): Uint8Array {
   data.set(CLAIM_DISCRIMINATOR, 0);
   data[8] = slot;
   return data;
+}
+
+export interface ClaimAndPassArgs {
+  readonly slot: number;
+  /** Units the recipient keeps; the rest of the share funds the child. Zero passes it all on. */
+  readonly keepUnits: bigint;
+  readonly childDropId: Uint8Array;
+  /** Unix seconds on the cluster clock. */
+  readonly childExpiresAt: bigint;
+  readonly childRosterCommitment: Uint8Array;
+}
+
+/** `ClaimAndPassArgs` in program order: slot, keep_units, child_drop_id, child_expires_at, child_roster_commitment. */
+export function encodeClaimAndPass(args: ClaimAndPassArgs): Uint8Array {
+  assertSlot(args.slot);
+  if (args.keepUnits < 0n || args.keepUnits > U64_MAX) throw new RangeError("The kept amount must fit in a u64.");
+  assertLength(args.childDropId, DROP_ID_LENGTH, "child drop id");
+  assertLength(args.childRosterCommitment, COMMITMENT_LENGTH, "child roster commitment");
+  if (args.childExpiresAt < I64_MIN || args.childExpiresAt > I64_MAX) throw new RangeError("The child's expiry does not fit in an i64.");
+
+  const data = new Uint8Array(8 + 1 + 8 + DROP_ID_LENGTH + 8 + COMMITMENT_LENGTH);
+  const view = new DataView(data.buffer);
+  let offset = 0;
+  data.set(CLAIM_AND_PASS_DISCRIMINATOR, offset);
+  offset += 8;
+  view.setUint8(offset, args.slot);
+  offset += 1;
+  view.setBigUint64(offset, args.keepUnits, true);
+  offset += 8;
+  data.set(args.childDropId, offset);
+  offset += DROP_ID_LENGTH;
+  view.setBigInt64(offset, args.childExpiresAt, true);
+  offset += 8;
+  data.set(args.childRosterCommitment, offset);
+  return data;
+}
+
+/** `refund_expired` takes no arguments: the amount and destination are read from the gift account. */
+export function encodeRefundExpired(): Uint8Array {
+  return Uint8Array.from(REFUND_EXPIRED_DISCRIMINATOR);
 }
 
 /** Reads a gift account. Throws if the bytes are not a `MemeDrop` account. */

@@ -10,6 +10,9 @@ export const limits = {
   preview: createRateLimiter({ limit: 30, windowMs: 60_000 }),
   create: createRateLimiter({ limit: 10, windowMs: 60_000 }),
   claim: createRateLimiter({ limit: 10, windowMs: 60_000 }),
+  pass: createRateLimiter({ limit: 10, windowMs: 60_000 }),
+  /** The split slider asks as it moves, debounced in the browser. It reads the database only. */
+  split: createRateLimiter({ limit: 90, windowMs: 60_000 }),
   submit: createRateLimiter({ limit: 20, windowMs: 60_000 }),
   read: createRateLimiter({ limit: 120, windowMs: 60_000 }),
 };

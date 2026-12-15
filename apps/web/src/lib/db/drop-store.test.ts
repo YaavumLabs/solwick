@@ -2,11 +2,19 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { createTestDatabase, type TestDatabase } from "../../test-support/pglite";
 import { upsertVerifiedIdentity } from "./auth-store";
+import { applySchema } from "./schema";
+import { isUniqueViolation } from "./types";
 import {
+  countClaimsSince,
+  findDropById,
   findDropByPublicId,
+  findHandoffForSlot,
+  findOpenOperations,
   findOperation,
   findOperationByKey,
+  hasOpenOperationFor,
   insertDrop,
+  insertHandoff,
   insertOperation,
   markDropFunded,
   markOperationConfirmed,
@@ -52,6 +60,8 @@ beforeEach(async () => {
 
 function newDrop(overrides: Partial<NewDrop> = {}): NewDrop {
   return {
+    parentDropId: null,
+    depth: 0,
     publicId: "p".repeat(32),
     dropIdHex: "0".repeat(32),
     programId: "2kfSWENGNzpoo27HvWaX7RGovC4Kb5xGhrXir39PHyzd",
@@ -80,6 +90,7 @@ function newOperation(dropId: string, overrides: Partial<NewOperation> = {}): Ne
     kind: "fund",
     identityId: senderId,
     dropId,
+    childDropId: null,
     slotIndex: null,
     wallet: "Wa11et11111111111111111111111111111111111111",
     requestDigest: "d".repeat(64),
@@ -169,5 +180,88 @@ describe("operations", () => {
     const failed = await findOperation(db, "y".repeat(32));
     assert.equal(failed?.state, "failed");
     assert.equal(failed?.failureReason, "The gift expired.");
+  });
+});
+
+describe("passing a gift on", () => {
+  const childDrop = (parentDropId: string, overrides: Partial<NewDrop> = {}) =>
+    newDrop({
+      parentDropId,
+      depth: 1,
+      publicId: "c".repeat(32),
+      dropIdHex: "2".repeat(32),
+      dropAddress: "Chi1d111111111111111111111111111111111111111",
+      senderIdentityId: recipientId,
+      shareUnits: 4n,
+      slot: { provider: "github", providerUserId: "300", recipientLogin: "next", saltHex: "b".repeat(64) },
+      ...overrides,
+    });
+
+  it("applies the schema again without error, as a second migration would", async () => {
+    await applySchema(db);
+    await applySchema(db);
+    const parent = await insertDrop(db, newDrop(), now);
+    assert.equal((await findDropById(db, parent))?.depth, 0);
+  });
+
+  it("stores a child with its parent and depth, and refuses a depth without a parent or past five", async () => {
+    const parent = await insertDrop(db, newDrop(), now);
+    const child = await findDropById(db, await insertDrop(db, childDrop(parent), now));
+    assert.equal(child?.parentDropId, parent);
+    assert.equal(child?.depth, 1);
+    assert.equal(child?.senderProviderUserId, "200");
+    await assert.rejects(insertDrop(db, childDrop(parent, { depth: 0, publicId: "d".repeat(32), dropIdHex: "3".repeat(32), dropAddress: "D3" }), now));
+    await assert.rejects(insertDrop(db, newDrop({ depth: 1, publicId: "e".repeat(32), dropIdHex: "4".repeat(32), dropAddress: "E4" }), now));
+    await assert.rejects(insertDrop(db, childDrop(parent, { depth: 6, publicId: "f".repeat(32), dropIdHex: "5".repeat(32), dropAddress: "F5" }), now));
+  });
+
+  it("requires a pass operation to name the child it funds, and only a pass", async () => {
+    const parent = await insertDrop(db, newDrop(), now);
+    const child = await insertDrop(db, childDrop(parent), now);
+    await assert.rejects(insertOperation(db, newOperation(parent, { kind: "pass", slotIndex: 0 }), now));
+    await assert.rejects(insertOperation(db, newOperation(parent, { kind: "claim", slotIndex: 0, childDropId: child }), now));
+    await insertOperation(db, newOperation(parent, { kind: "pass", slotIndex: 0, identityId: recipientId, childDropId: child }), now);
+    assert.equal((await findOperation(db, "o".repeat(32)))?.childDropId, child);
+  });
+
+  it("finds a pass in flight from both the parent and the child, and counts it against the daily allowance", async () => {
+    const parent = await insertDrop(db, newDrop(), now);
+    const child = await insertDrop(db, childDrop(parent), now);
+    await insertOperation(db, newOperation(parent, { kind: "pass", slotIndex: 0, identityId: recipientId, childDropId: child }), now);
+    assert.equal(await hasOpenOperationFor(db, parent, recipientId), false, "prepared is not in flight yet");
+    await markOperationSubmitted(db, "o".repeat(32), "sig-pass", now);
+
+    assert.deepEqual((await findOpenOperations(db, parent)).map((op) => op.id), ["o".repeat(32)]);
+    assert.deepEqual((await findOpenOperations(db, child)).map((op) => op.id), ["o".repeat(32)]);
+    assert.equal(await hasOpenOperationFor(db, parent, recipientId), true);
+    assert.equal(await hasOpenOperationFor(db, parent, senderId), false);
+    assert.equal(await countClaimsSince(db, recipientId, new Date(now.getTime() - 1)), 1);
+  });
+
+  it("lets only one claim or pass of a slot be co-signed at a time, and frees the slot when it settles", async () => {
+    const parent = await insertDrop(db, newDrop(), now);
+    const child = await insertDrop(db, childDrop(parent), now);
+    const pass = newOperation(parent, { id: "a".repeat(32), idempotencyKey: "ka".repeat(16), kind: "pass", slotIndex: 0, identityId: recipientId, childDropId: child });
+    const claim = newOperation(parent, { id: "b".repeat(32), idempotencyKey: "kb".repeat(16), kind: "claim", slotIndex: 0, identityId: recipientId });
+    const retry = newOperation(parent, { id: "c".repeat(32), idempotencyKey: "kc".repeat(16), kind: "claim", slotIndex: 0, identityId: recipientId });
+    for (const op of [pass, claim, retry]) await insertOperation(db, op, now);
+
+    assert.equal(await reserveCosign(db, pass.id, now), true);
+    await assert.rejects(reserveCosign(db, claim.id, now), isUniqueViolation, "a second operation on the same slot cannot be co-signed while the first is in flight");
+    assert.equal((await findOperation(db, claim.id))?.state, "prepared");
+
+    await markOperationFailed(db, pass.id, "The transaction failed on chain.", now);
+    assert.equal(await reserveCosign(db, retry.id, now), true, "once the first has settled, another may go");
+  });
+
+  it("records a slot's split once and reads it back exactly", async () => {
+    const parent = await insertDrop(db, newDrop(), now);
+    const child = await insertDrop(db, childDrop(parent), now);
+    const slotId = (await findDropById(db, parent))?.slot.id ?? "";
+    const handoff = { parentSlotId: slotId, childDropId: child, keptUnits: 6n, passedUnits: 4n, destination: "Rec1pient", signature: "sig-pass" };
+    assert.equal(await findHandoffForSlot(db, slotId), null);
+    assert.equal(await insertHandoff(db, handoff, now), true);
+    assert.equal(await insertHandoff(db, { ...handoff, signature: "sig-other" }, now), false);
+    assert.deepEqual(await findHandoffForSlot(db, slotId), { childDropId: child, keptUnits: 6n, passedUnits: 4n, signature: "sig-pass" });
   });
 });

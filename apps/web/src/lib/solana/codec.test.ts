@@ -4,10 +4,13 @@ import { BN, BorshCoder } from "@anchor-lang/core";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import idl from "../../../../../idl/meme_drops.json";
 import {
+  MAX_DEPTH,
   MEME_DROP_ACCOUNT_SIZE,
   decodeMemeDrop,
   encodeClaim,
+  encodeClaimAndPass,
   encodeCreateDrop,
+  encodeRefundExpired,
   isSlotClaimed,
 } from "./codec";
 
@@ -58,6 +61,64 @@ describe("encodeClaim", () => {
     assert.throws(() => encodeClaim(-1), RangeError);
     assert.throws(() => encodeClaim(100), RangeError);
     assert.throws(() => encodeClaim(1.5), RangeError);
+  });
+});
+
+describe("encodeClaimAndPass", () => {
+  const args = {
+    slot: 0,
+    keepUnits: 600_000_000_000n,
+    childDropId: bytes(16, 21),
+    childExpiresAt: 1_800_604_800n,
+    childRosterCommitment: bytes(32, 200),
+  };
+
+  it("matches the Anchor coder byte for byte", () => {
+    const expected = anchor.instruction.encode("claim_and_pass", {
+      args: {
+        slot: args.slot,
+        keep_units: new BN(args.keepUnits.toString()),
+        child_drop_id: [...args.childDropId],
+        child_expires_at: new BN(args.childExpiresAt.toString()),
+        child_roster_commitment: [...args.childRosterCommitment],
+      },
+    });
+    assert.deepEqual(Buffer.from(encodeClaimAndPass(args)), Buffer.from(expected));
+  });
+
+  it("encodes keeping nothing, which passes the whole share on", () => {
+    const expected = anchor.instruction.encode("claim_and_pass", {
+      args: {
+        slot: 7,
+        keep_units: new BN(0),
+        child_drop_id: [...args.childDropId],
+        child_expires_at: new BN(-1),
+        child_roster_commitment: [...args.childRosterCommitment],
+      },
+    });
+    assert.deepEqual(Buffer.from(encodeClaimAndPass({ ...args, slot: 7, keepUnits: 0n, childExpiresAt: -1n })), Buffer.from(expected));
+  });
+
+  it("refuses values the program could not read", () => {
+    assert.throws(() => encodeClaimAndPass({ ...args, slot: 100 }), RangeError);
+    assert.throws(() => encodeClaimAndPass({ ...args, keepUnits: -1n }), RangeError);
+    assert.throws(() => encodeClaimAndPass({ ...args, keepUnits: 2n ** 64n }), RangeError);
+    assert.throws(() => encodeClaimAndPass({ ...args, childDropId: bytes(17, 1) }), RangeError);
+    assert.throws(() => encodeClaimAndPass({ ...args, childRosterCommitment: bytes(16, 1) }), RangeError);
+    assert.throws(() => encodeClaimAndPass({ ...args, childExpiresAt: 2n ** 63n }), RangeError);
+  });
+});
+
+describe("encodeRefundExpired", () => {
+  it("matches the Anchor coder", () => {
+    assert.deepEqual(Buffer.from(encodeRefundExpired()), Buffer.from(anchor.instruction.encode("refund_expired", {})));
+  });
+});
+
+describe("program constants", () => {
+  it("caps passing a gift on at the program's MAX_DEPTH", () => {
+    const constant = (idl as { constants: { name: string; value: string }[] }).constants.find((entry) => entry.name === "MAX_DEPTH");
+    assert.equal(MAX_DEPTH, Number(constant?.value));
   });
 });
 

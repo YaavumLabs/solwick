@@ -1,7 +1,15 @@
 import { randomBytes } from "node:crypto";
 import { PublicKey } from "@solana/web3.js";
 import type { Viewer } from "../auth/session";
-import { countClaimsSince, findDropByPublicId, findOperationByKey, insertOperation, type DropRecord, type OperationRecord } from "../db/drop-store";
+import {
+  countClaimsSince,
+  findDropByPublicId,
+  findOperationByKey,
+  hasOpenOperationFor,
+  insertOperation,
+  type DropRecord,
+  type OperationRecord,
+} from "../db/drop-store";
 import { isUniqueViolation } from "../db/types";
 import { isSlotClaimed } from "../solana/codec";
 import { claimInstruction } from "../solana/instructions";
@@ -25,9 +33,21 @@ export interface PreparedClaim {
 }
 
 const DAY_MS = 86_400_000;
+const IN_FLIGHT = "We're checking the transfer. You don't need to send again.";
 
 const asRecord = (input: unknown): Record<string, unknown> =>
   input !== null && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+
+/**
+ * The index of the gift's slot that belongs to this viewer, or null if none does. Claims, passes and
+ * refusals all pick the slot here, from the signed-in account's numeric ID; the browser never chooses it.
+ */
+export function viewerSlotIndex(drop: Pick<DropRecord, "slots">, viewer: Pick<Viewer, "provider" | "providerUserId">): number | null {
+  return selectSlot(drop, viewer)?.index ?? null;
+}
+
+export const wrongAccount = (drop: Pick<DropRecord, "slots">): DropError =>
+  new DropError("wrong_account", drop.slots.length > 1 ? "This gift is for a guest list you are not on." : "This gift belongs to a different account.");
 
 /**
  * Why this viewer cannot claim this gift now, or null if they can. Order matters for the message shown.
@@ -39,9 +59,7 @@ export function claimRefusal(drop: DropRecord, viewer: Viewer, now: Date, slotIn
   if (drop.state !== "funded") return new DropError("not_funded", "This gift is not funded yet.");
   if (claimedCount(drop) === drop.slots.length) return new DropError("already_claimed", "This gift was already claimed.");
   const slot = selectSlot(drop, viewer);
-  if (!slot || (slotIndex !== undefined && slot.index !== slotIndex)) {
-    return new DropError("wrong_account", drop.slots.length > 1 ? "This gift is for a guest list you are not on." : "This gift belongs to a different account.");
-  }
+  if (!slot || (slotIndex !== undefined && slot.index !== slotIndex)) return wrongAccount(drop);
   if (slot.status === "claimed") return new DropError("already_claimed", "You already claimed your share of this gift.");
   if (now.getTime() >= drop.expiresAt.getTime() - CLAIM_CUTOFF_MS) return new DropError("expired", "This gift has expired.");
   return null;
@@ -63,6 +81,16 @@ export async function claimBudgetRefusal(deps: DropDeps, viewer: Viewer): Promis
   return null;
 }
 
+/**
+ * Another claim or pass of this gift by this account is already on its way. Sending a second would only
+ * fail on chain and cost the approver a fee, so it waits until the first one is settled.
+ */
+export async function inFlightRefusal(deps: DropDeps, drop: DropRecord, viewer: Viewer): Promise<DropError | null> {
+  return (await hasOpenOperationFor(deps.db, drop.id, viewer.identityId)) ? inFlightConflict() : null;
+}
+
+export const inFlightConflict = (): DropError => new DropError("conflict", IN_FLIGHT);
+
 export async function prepareClaim(deps: DropDeps, viewer: Viewer, publicId: string, input: unknown): Promise<PreparedClaim> {
   if (!isPublicId(publicId)) throw new DropError("not_found", "There is no gift at this link.");
   const fields = asRecord(input);
@@ -72,20 +100,20 @@ export async function prepareClaim(deps: DropDeps, viewer: Viewer, publicId: str
 
   const drop = await findDropByPublicId(deps.db, publicId);
   if (!drop) throw new DropError("not_found", "There is no gift at this link.");
-  // The server picks the slot from the signed-in account; anything the browser sends about slots is ignored.
-  const slotIndex = selectSlot(drop, viewer)?.index ?? 0;
-  const digest = requestDigest({ kind: "claim", drop: drop.id, slot: slotIndex, wallet: wallet.toBase58() });
+  const slot = viewerSlotIndex(drop, viewer);
+  const digest = requestDigest({ kind: "claim", drop: drop.id, slot: slot ?? "none", wallet: wallet.toBase58() });
 
   const existing = await findOperationByKey(deps.db, key);
   if (existing) return replay(existing, digest, drop);
 
-  const refusal = claimRefusal(drop, viewer, deps.now()) ?? (await claimBudgetRefusal(deps, viewer));
+  const refusal = claimRefusal(drop, viewer, deps.now()) ?? (await inFlightRefusal(deps, drop, viewer)) ?? (await claimBudgetRefusal(deps, viewer));
   if (refusal) throw refusal;
+  if (slot === null) throw wrongAccount(drop);
 
   // The chain is the source of truth: check the slot there too before preparing anything.
   const account = await deps.chain.readDrop(new PublicKey(drop.dropAddress));
   if (!account) throw new DropError("not_funded", "This gift is not on chain yet.");
-  if (isSlotClaimed(account, slotIndex)) throw new DropError("already_claimed", "This gift was already claimed.");
+  if (isSlotClaimed(account, slot)) throw new DropError("already_claimed", "This gift was already claimed.");
   if (!account.approver.equals(deps.approver.publicKey)) throw new DropError("conflict", "This gift was created with a different approver key.");
 
   const { blockhash, lastValidBlockHeight } = await deps.chain.latestBlockhash();
@@ -96,7 +124,7 @@ export async function prepareClaim(deps: DropDeps, viewer: Viewer, publicId: str
     approver: deps.approver.publicKey,
     mint: new PublicKey(drop.asset.mint),
     dropId: Buffer.from(drop.dropIdHex, "hex"),
-    slot: slotIndex,
+    slot,
   });
   const built = buildUnsignedTransaction([instruction], deps.approver.publicKey, blockhash);
   const operationId = randomBytes(16).toString("base64url");
@@ -110,7 +138,8 @@ export async function prepareClaim(deps: DropDeps, viewer: Viewer, publicId: str
         kind: "claim",
         identityId: viewer.identityId,
         dropId: drop.id,
-        slotIndex,
+        childDropId: null,
+        slotIndex: slot,
         wallet: wallet.toBase58(),
         requestDigest: digest,
         messageBase64: built.message,

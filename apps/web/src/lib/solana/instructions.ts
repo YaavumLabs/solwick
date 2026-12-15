@@ -1,5 +1,5 @@
 import { PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
-import { encodeClaim, encodeCreateDrop } from "./codec";
+import { encodeClaim, encodeClaimAndPass, encodeCreateDrop, encodeRefundExpired } from "./codec";
 
 /**
  * The program's instructions, built by hand from the IDL so the server needs no Anchor runtime. The
@@ -90,5 +90,83 @@ export function claimInstruction(args: ClaimInstructionArgs): TransactionInstruc
       meta(SystemProgram.programId, false, false),
     ],
     data: Buffer.from(encodeClaim(args.slot)),
+  });
+}
+
+export interface ClaimAndPassInstructionArgs {
+  readonly programId: PublicKey;
+  /** Pays the fee, the child's accounts and any new token account. The server's approver, so recipients need no SOL. */
+  readonly payer: PublicKey;
+  /** The person passing it on. They receive the kept units and become the child's funder and refund wallet. */
+  readonly recipient: PublicKey;
+  readonly approver: PublicKey;
+  readonly mint: PublicKey;
+  readonly parentDropId: Uint8Array;
+  readonly slot: number;
+  readonly keepUnits: bigint;
+  readonly childDropId: Uint8Array;
+  readonly childExpiresAt: bigint;
+  readonly childRosterCommitment: Uint8Array;
+}
+
+/** Keeps part of a slot's share and funds a child gift with the rest, from the parent's vault, in one instruction. */
+export function claimAndPassInstruction(args: ClaimAndPassInstructionArgs): TransactionInstruction {
+  const parent = dropAddress(args.programId, args.parentDropId);
+  const child = dropAddress(args.programId, args.childDropId);
+  return new TransactionInstruction({
+    programId: args.programId,
+    keys: [
+      meta(args.payer, true, true),
+      meta(args.recipient, true, false),
+      meta(args.approver, true, false),
+      meta(args.mint, false, false),
+      meta(parent, false, true),
+      meta(associatedTokenAddress(args.mint, parent), false, true),
+      meta(associatedTokenAddress(args.mint, args.recipient), false, true),
+      meta(child, false, true),
+      meta(associatedTokenAddress(args.mint, child), false, true),
+      meta(TOKEN_PROGRAM_ID, false, false),
+      meta(ASSOCIATED_TOKEN_PROGRAM_ID, false, false),
+      meta(SystemProgram.programId, false, false),
+    ],
+    data: Buffer.from(
+      encodeClaimAndPass({
+        slot: args.slot,
+        keepUnits: args.keepUnits,
+        childDropId: args.childDropId,
+        childExpiresAt: args.childExpiresAt,
+        childRosterCommitment: args.childRosterCommitment,
+      }),
+    ),
+  });
+}
+
+export interface RefundExpiredInstructionArgs {
+  readonly programId: PublicKey;
+  /** Anyone: pays the fee. It cannot change where the refund goes. */
+  readonly caller: PublicKey;
+  readonly mint: PublicKey;
+  readonly dropId: Uint8Array;
+  /** The gift's recorded funder. The program refuses any other wallet. */
+  readonly funder: PublicKey;
+}
+
+/** Returns an expired gift's unclaimed units to the wallet that funded it. */
+export function refundExpiredInstruction(args: RefundExpiredInstructionArgs): TransactionInstruction {
+  const drop = dropAddress(args.programId, args.dropId);
+  return new TransactionInstruction({
+    programId: args.programId,
+    keys: [
+      meta(args.caller, true, true),
+      meta(args.mint, false, false),
+      meta(drop, false, true),
+      meta(associatedTokenAddress(args.mint, drop), false, true),
+      meta(args.funder, false, false),
+      meta(associatedTokenAddress(args.mint, args.funder), false, true),
+      meta(TOKEN_PROGRAM_ID, false, false),
+      meta(ASSOCIATED_TOKEN_PROGRAM_ID, false, false),
+      meta(SystemProgram.programId, false, false),
+    ],
+    data: Buffer.from(encodeRefundExpired()),
   });
 }

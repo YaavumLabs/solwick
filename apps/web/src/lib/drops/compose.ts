@@ -61,10 +61,9 @@ export function validateDraft(input: unknown, tokens: readonly SendableToken[]):
   const fields = input !== null && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
   const errors: Partial<Record<DraftField, string>> = {};
 
-  const caption = cleanText(fields.caption);
-  if (caption === null || caption.length === 0) errors.caption = "Write a caption.";
-  else if ([...caption].length > CAPTION_MAX_LENGTH) errors.caption = `Keep the caption to ${CAPTION_MAX_LENGTH} characters.`;
-  else if (FORBIDDEN.test(caption)) errors.caption = "The caption contains characters that cannot be shown.";
+  const checked = checkCaption(fields.caption);
+  const caption = checked.ok ? checked.caption : null;
+  if (!checked.ok) errors.caption = checked.error;
 
   const template = typeof fields.templateId === "string" ? findTemplate(fields.templateId) : undefined;
   if (!template) errors.templateId = "Pick a meme card.";
@@ -155,6 +154,15 @@ function readBudget(fields: Record<string, unknown>, decimals: number): Budget {
   if (amountUsd.units === 0n) return { ok: false, message: "The amount must be more than zero." };
   if (compareDecimal(amountUsd, MAX_USD) > 0) return { ok: false, message: `Enter at most $${MAX_USD.units.toLocaleString("en-US")}.` };
   return { ok: true, mode, units, amountUsd };
+}
+
+/** The caption rules, shared by a new gift and a gift passed on. Returns the cleaned caption or why it is refused. */
+export function checkCaption(value: unknown): { ok: true; caption: string } | { ok: false; error: string } {
+  const caption = cleanText(value);
+  if (caption === null || caption.length === 0) return { ok: false, error: "Write a caption." };
+  if ([...caption].length > CAPTION_MAX_LENGTH) return { ok: false, error: `Keep the caption to ${CAPTION_MAX_LENGTH} characters.` };
+  if (FORBIDDEN.test(caption)) return { ok: false, error: "The caption contains characters that cannot be shown." };
+  return { ok: true, caption };
 }
 
 /** Trims, joins whitespace runs into single spaces and normalizes to NFC. Null for anything but a string. */

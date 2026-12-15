@@ -22,7 +22,8 @@ export type DropErrorCode =
   | "duplicate_recipient"
   | "price_unavailable"
   | "price_stale"
-  | "price_changed";
+  | "price_changed"
+  | "max_depth";
 
 const STATUS: Record<DropErrorCode, number> = {
   invalid_input: 400,
@@ -45,6 +46,7 @@ const STATUS: Record<DropErrorCode, number> = {
   price_unavailable: 503,
   price_stale: 503,
   price_changed: 409,
+  max_depth: 409,
 };
 
 export class DropError extends Error {
@@ -68,6 +70,9 @@ const PROGRAM_MESSAGES: Record<string, string> = {
   WrongApprover: "The gift's approver did not match.",
   InsufficientFunds: "The wallet does not hold enough of the token.",
   AccountAlreadyInUse: "This gift already exists on chain.",
+  MaxDepthReached: "This gift has been passed on as many times as allowed. Keep it instead.",
+  InvalidSplit: "That split was not accepted. Keep part and pass on the rest, or keep all of it.",
+  AlreadyRefunded: "This gift was already refunded.",
 };
 
 /** A plain reason for a refused transaction, from the program's logs. Never echoes raw logs. */
