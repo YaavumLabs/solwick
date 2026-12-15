@@ -2,41 +2,44 @@
 
 import { useWallet } from "@solana/wallet-adapter-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { DevnetLabel, MemeCard } from "@/components/meme-card";
-import { WalletButton, WalletProviders } from "@/components/wallet-provider";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { AmountMode } from "@/components/market/api";
+import { WalletProviders } from "@/components/wallet-provider";
 import { signInHref } from "@/components/sign-in-status";
 import { ApiCallError, describeError, getJson, newIdempotencyKey, postJson, signServerTransaction, waitForOperation } from "@/lib/client/api";
 import type { CreatedDrop, DropPreview } from "@/lib/drops/create";
 import type { OperationView } from "@/lib/drops/operations";
-import { CAPTION_MAX_LENGTH } from "@/lib/drops/compose";
 import { MEME_TEMPLATES } from "@/lib/drops/templates";
+import { EditStep, type DraftArea } from "./composer-edit";
+import { ReviewStep } from "./composer-review";
+import { emptyDraft, fundRequest, previewRequest, refreshNotice, restoreDraft, type Draft, type DraftRequest, type TokenOption } from "./composer-state";
 
-export interface TokenOption {
-  symbol: string;
-  name: string;
-  decimals: number;
-  isTestToken: boolean;
-}
-
-interface Draft {
-  caption: string;
-  templateId: string;
-  altText: string;
-  recipient: string;
-  amount: string;
-  token: string;
-}
+export type { TokenOption } from "./composer-state";
 
 type Step = "edit" | "review" | "funding";
 
 const DRAFT_KEY = "meme-drops:draft:v1";
 const PENDING_KEY = "meme-drops:pending-fund:v1";
 
+/** The server error fields each part of the form answers. */
+const AREA_FIELDS: Record<DraftArea, readonly string[]> = {
+  caption: ["caption"],
+  templateId: ["templateId"],
+  altText: ["altText"],
+  guests: ["recipient", "recipients"],
+  amount: ["amount", "token"],
+};
+
 const subscribeNever = () => () => {};
 
+export interface ComposerProps {
+  readonly tokens: TokenOption[];
+  /** True only when the server set MARKET_DEMO_CONTROLS=1, so the simulated-stale control is shown. */
+  readonly demoControls: boolean;
+}
+
 /** The composer reads a saved draft from this browser, so it renders only on the client. */
-export function Composer(props: { tokens: TokenOption[] }) {
+export function Composer(props: ComposerProps) {
   const isClient = useSyncExternalStore(subscribeNever, () => true, () => false);
   if (!isClient) return <p className="text-foreground/70">Loading the composer…</p>;
   return (
@@ -51,38 +54,44 @@ interface PendingFunding {
   publicId: string;
 }
 
-function readJson<T>(key: string): T | null {
+function readJson(key: string): unknown {
   const saved = window.localStorage.getItem(key);
   if (!saved) return null;
   try {
-    return JSON.parse(saved) as T;
+    return JSON.parse(saved) as unknown;
   } catch {
     window.localStorage.removeItem(key);
     return null;
   }
 }
 
-function ComposerSteps({ tokens }: { tokens: TokenOption[] }) {
+function readPending(): PendingFunding | null {
+  const saved = readJson(PENDING_KEY);
+  if (saved === null || typeof saved !== "object") return null;
+  const { operationId, publicId } = saved as Record<string, unknown>;
+  return typeof operationId === "string" && typeof publicId === "string" ? { operationId, publicId } : null;
+}
+
+function ComposerSteps({ tokens, demoControls }: ComposerProps) {
   const router = useRouter();
   const { publicKey, signTransaction } = useWallet();
   // A funding interrupted by a refresh or a closed tab is picked up again from its operation.
-  const [startup] = useState(() => readJson<PendingFunding>(PENDING_KEY));
+  const [startup] = useState(readPending);
   const [pending, setPending] = useState<PendingFunding | null>(startup);
-  const [draft, setDraft] = useState<Draft>(() => ({
-    caption: "",
-    templateId: MEME_TEMPLATES[0].id,
-    altText: "",
-    recipient: "",
-    amount: "",
-    token: tokens[0]?.symbol ?? "",
-    ...readJson<Partial<Draft>>(DRAFT_KEY),
-  }));
+  const [draft, setDraft] = useState<Draft>(() =>
+    restoreDraft(readJson(DRAFT_KEY), emptyDraft(MEME_TEMPLATES[0].id, tokens[0]?.symbol ?? "")),
+  );
+  const [simulateChecked, setSimulateChecked] = useState(false);
   const [step, setStep] = useState<Step>(startup ? "funding" : "edit");
   const [preview, setPreview] = useState<DropPreview | null>(null);
+  // The exact request the review was made from, so funding sends what was reviewed and nothing edited since.
+  const [reviewed, setReviewed] = useState<DraftRequest | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<string | null>(startup ? "Checking a funding you started earlier…" : null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [needsSignIn, setNeedsSignIn] = useState(false);
   const [isBusy, setIsBusy] = useState(Boolean(startup));
+  const [refreshing, setRefreshing] = useState(false);
   // Kept until the funding is known to have failed, so a retry after a lost response cannot fund twice.
   const fundKey = useRef<string | null>(null);
 
@@ -133,25 +142,51 @@ function ComposerSteps({ tokens }: { tokens: TokenOption[] }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startup]);
 
-  const update = (field: keyof Draft, value: string) => {
-    const next = { ...draft, [field]: value };
+  const updateDraft = (next: Draft, area: DraftArea) => {
     setDraft(next);
     window.localStorage.setItem(DRAFT_KEY, JSON.stringify(next));
+    if (AREA_FIELDS[area].some((field) => field in errors)) {
+      setErrors((current) => Object.fromEntries(Object.entries(current).filter(([field]) => !AREA_FIELDS[area].includes(field))));
+    }
   };
 
-  const review = async () => {
+  const review = async (mode: AmountMode) => {
+    const request = previewRequest(draft, mode, demoControls && simulateChecked);
     setIsBusy(true);
     setErrors({});
     setMessage(null);
+    setNotice(null);
     try {
-      const result = await postJson<DropPreview>("/api/drops/preview", draft);
+      const result = await postJson<DropPreview>("/api/drops/preview", request);
       setPreview(result);
+      setReviewed(request);
       fundKey.current = null;
       setStep("review");
     } catch (error) {
       if (error instanceof ApiCallError && error.body.fields) setErrors({ ...error.body.fields });
       setMessage(describeError(error));
     } finally {
+      setIsBusy(false);
+    }
+  };
+
+  /** Asks the server again for the reviewed request. A changed amount is shown and said before any signing. */
+  const refreshReview = async (reason: string | null = null) => {
+    if (!reviewed || !preview) return;
+    setIsBusy(true);
+    setRefreshing(true);
+    setMessage(null);
+    try {
+      const result = await postJson<DropPreview>("/api/drops/preview", reviewed);
+      // A new amount is a new request: it must not reuse the key of an attempt for the old amount.
+      if (result.units !== preview.units) fundKey.current = null;
+      setPreview(result);
+      const outcome = refreshNotice(preview, result, result.token.symbol);
+      setNotice(reason && result.units !== preview.units ? `${reason} ${outcome}` : outcome);
+    } catch (error) {
+      setMessage(describeError(error));
+    } finally {
+      setRefreshing(false);
       setIsBusy(false);
     }
   };
@@ -170,6 +205,12 @@ function ComposerSteps({ tokens }: { tokens: TokenOption[] }) {
 
   /** After an error mid-funding, finds out what actually happened before offering a new attempt. */
   const recoverFunding = async (error: unknown, created: CreatedDrop | null) => {
+    if (error instanceof ApiCallError && error.body.code === "price_changed") {
+      // Nothing was built for signing: the sender reviews the new amount first.
+      setStep("review");
+      fundKey.current = null;
+      return refreshReview("The price moved since your review.");
+    }
     if (error instanceof ApiCallError && error.body.code === "conflict") return startOver(describeError(error));
     if (!created) {
       // Nothing was handed out, or the response was lost: retrying with the same key returns the same gift.
@@ -188,13 +229,14 @@ function ComposerSteps({ tokens }: { tokens: TokenOption[] }) {
   };
 
   const fund = async () => {
-    if (!publicKey || !signTransaction) return;
+    if (!publicKey || !signTransaction || !reviewed || !preview) return;
     setIsBusy(true);
     setMessage(null);
+    setNotice(null);
     let created: CreatedDrop | null = null;
     try {
       fundKey.current ??= newIdempotencyKey();
-      created = await postJson<CreatedDrop>("/api/drops", { ...draft, wallet: publicKey.toBase58(), idempotencyKey: fundKey.current });
+      created = await postJson<CreatedDrop>("/api/drops", fundRequest(reviewed, preview.amountDisplay, publicKey.toBase58(), fundKey.current));
       const signed = await signServerTransaction(created.transaction, signTransaction);
       remember({ operationId: created.operationId, publicId: created.publicId });
       setStep("funding");
@@ -211,15 +253,15 @@ function ComposerSteps({ tokens }: { tokens: TokenOption[] }) {
 
   if (step === "funding") {
     return (
-      <section aria-live="polite" className="flex flex-col gap-4 rounded-3xl border border-foreground/10 p-6">
+      <section aria-live="polite" className="flex flex-col gap-4 rounded-3xl border border-foreground/15 p-6">
         <h2 className="text-xl font-semibold">Funding your gift</h2>
-        <p className="text-foreground/70">{message}</p>
+        <p className="text-foreground/75">{message}</p>
         {needsSignIn ? (
           <a href={signInHref("/send")} className="w-fit rounded-xl bg-foreground px-4 py-2 text-sm font-semibold text-background">
             Sign in with GitHub
           </a>
         ) : (
-          <button type="button" onClick={checkAgain} disabled={isBusy || !pending} className="w-fit rounded-xl border border-foreground/20 px-4 py-2 text-sm font-semibold disabled:opacity-40">
+          <button type="button" onClick={checkAgain} disabled={isBusy || !pending} className="min-h-11 w-fit rounded-xl border border-foreground/30 px-4 py-2 text-sm font-semibold disabled:opacity-40">
             {isBusy ? "Checking…" : "Check again"}
           </button>
         )}
@@ -228,114 +270,39 @@ function ComposerSteps({ tokens }: { tokens: TokenOption[] }) {
   }
 
   if (step === "review" && preview) {
+    const token = tokens.find((candidate) => candidate.symbol === preview.token.symbol);
     return (
-      <section className="flex flex-col gap-5">
-        <DevnetLabel />
-        <MemeCard templateId={preview.templateId} caption={preview.caption} altText={preview.altText} />
-        <dl className="divide-y divide-foreground/10 rounded-2xl border border-foreground/10 text-sm">
-          <ReviewRow label="To" value={`@${preview.recipient.login} on GitHub`} />
-          <ReviewRow label="Amount" value={`${preview.amountDisplay} ${preview.token.symbol}`} note={preview.token.isTestToken ? "Devnet test token with no market value" : undefined} />
-          <ReviewRow label="Claimable until" value={new Date(preview.expiresAt).toLocaleString()} />
-        </dl>
-        <p className="text-sm text-foreground/70">
-          Only @{preview.recipient.login} can claim it, after signing in with that GitHub account. The link stays private until the gift is funded.
-        </p>
-        <div className="flex flex-wrap items-center gap-3">
-          <WalletButton />
-          <button type="button" onClick={fund} disabled={!publicKey || !signTransaction || isBusy} className="rounded-xl bg-foreground px-5 py-3 font-semibold text-background disabled:opacity-40">
-            {isBusy ? "Waiting for wallet…" : "Fund gift"}
-          </button>
-          <button type="button" onClick={() => setStep("edit")} disabled={isBusy} className="text-sm underline underline-offset-4">
-            Edit
-          </button>
-        </div>
-        {message ? (
-          <p role="alert" className="text-sm text-red-700 dark:text-red-300">
-            {message}
-          </p>
-        ) : null}
-      </section>
+      <ReviewStep
+        preview={preview}
+        referenceName={token?.referenceName ?? preview.token.symbol}
+        isBusy={isBusy}
+        refreshing={refreshing}
+        canFund={Boolean(publicKey && signTransaction)}
+        message={message}
+        notice={notice}
+        onFund={() => void fund()}
+        onEdit={() => {
+          setStep("edit");
+          setMessage(null);
+          setNotice(null);
+        }}
+        onRefresh={() => void refreshReview()}
+      />
     );
   }
 
   return (
-    <form
-      className="flex flex-col gap-5"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void review();
-      }}
-    >
-      <MemeCard templateId={draft.templateId} caption={draft.caption} altText={draft.altText} />
-      <Field label="Caption" error={errors.caption} hint={`${[...draft.caption].length}/${CAPTION_MAX_LENGTH}`}>
-        <textarea value={draft.caption} onChange={(event) => update("caption", event.target.value)} maxLength={CAPTION_MAX_LENGTH * 2} rows={2} className={inputClass} required />
-      </Field>
-      <fieldset className="flex flex-col gap-2">
-        <legend className="text-sm font-medium">Card</legend>
-        <div className="grid grid-cols-4 gap-2">
-          {MEME_TEMPLATES.map((template) => (
-            <label key={template.id} className={`cursor-pointer rounded-2xl border-2 p-1 ${draft.templateId === template.id ? "border-foreground" : "border-transparent"}`}>
-              <input type="radio" name="template" value={template.id} checked={draft.templateId === template.id} onChange={() => update("templateId", template.id)} className="sr-only" />
-              <MemeCard templateId={template.id} caption={template.name} size="small" />
-            </label>
-          ))}
-        </div>
-        {errors.templateId ? <p className="text-sm text-red-700 dark:text-red-300">{errors.templateId}</p> : null}
-      </fieldset>
-      <Field label="Image description (optional)" error={errors.altText} hint="Read aloud by screen readers">
-        <input value={draft.altText} onChange={(event) => update("altText", event.target.value)} className={inputClass} />
-      </Field>
-      <Field label="Recipient's GitHub" error={errors.recipient} hint="A username or profile link">
-        <input value={draft.recipient} onChange={(event) => update("recipient", event.target.value)} placeholder="octocat" autoComplete="off" className={inputClass} required />
-      </Field>
-      <Field label="Amount" error={errors.amount ?? errors.token}>
-        <div className="flex gap-2">
-          <input value={draft.amount} onChange={(event) => update("amount", event.target.value)} inputMode="decimal" placeholder="10" className={`${inputClass} flex-1`} required />
-          <select value={draft.token} onChange={(event) => update("token", event.target.value)} className={inputClass} aria-label="Token">
-            {tokens.map((token) => (
-              <option key={token.symbol} value={token.symbol}>
-                {token.symbol}
-              </option>
-            ))}
-          </select>
-        </div>
-      </Field>
-      <button type="submit" disabled={isBusy} className="rounded-xl bg-foreground px-5 py-3 font-semibold text-background disabled:opacity-40">
-        {isBusy ? "Checking…" : "Review"}
-      </button>
-      {message ? (
-        <p role="alert" className="text-sm text-red-700 dark:text-red-300">
-          {message}
-        </p>
-      ) : null}
-    </form>
+    <EditStep
+      tokens={tokens}
+      draft={draft}
+      onDraftChange={updateDraft}
+      errors={errors}
+      isBusy={isBusy}
+      message={message}
+      demoControls={demoControls}
+      simulateChecked={simulateChecked}
+      onSimulateChange={setSimulateChecked}
+      onReview={(mode) => void review(mode)}
+    />
   );
 }
-
-const inputClass = "rounded-xl border border-foreground/15 bg-transparent px-3 py-2";
-
-function Field({ label, error, hint, children }: { label: string; error?: string; hint?: string; children: ReactNode }) {
-  return (
-    <label className="flex flex-col gap-1">
-      <span className="flex justify-between text-sm font-medium">
-        {label}
-        {hint ? <span className="font-normal text-foreground/60">{hint}</span> : null}
-      </span>
-      {children}
-      {error ? <span className="text-sm text-red-700 dark:text-red-300">{error}</span> : null}
-    </label>
-  );
-}
-
-function ReviewRow({ label, value, note }: { label: string; value: string; note?: string }) {
-  return (
-    <div className="flex flex-col gap-1 px-4 py-3">
-      <dt className="text-xs font-medium text-foreground/60">{label}</dt>
-      <dd>
-        {value}
-        {note ? <span className="mt-1 block text-xs text-foreground/60">{note}</span> : null}
-      </dd>
-    </div>
-  );
-}
-

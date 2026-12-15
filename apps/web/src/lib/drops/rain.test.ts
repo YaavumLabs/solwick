@@ -270,6 +270,14 @@ describe("Token Rain with four slots", () => {
     );
   });
 
+  it("names the guest whose account cannot be used, on the guest list field", async () => {
+    const refusal = (code: string, login: string) => (error: unknown) =>
+      error instanceof DropError && error.code === code && (error.fields?.recipients ?? "").includes(`@${login}`);
+    await assert.rejects(previewDrop(deps, viewers.sender, rainDraft({ recipients: ["ann", "ghost"] })), refusal("recipient_not_found", "ghost"));
+    await assert.rejects(previewDrop(deps, viewers.sender, rainDraft({ recipients: ["some-org", "ann"] })), refusal("recipient_not_user", "some-org"));
+    await assert.rejects(previewDrop(deps, viewers.sender, rainDraft({ recipients: ["ann", "sender"] })), refusal("self_send", "sender"));
+  });
+
   it("needs the sender to hold only share × guests, since the remainder stays with them", async () => {
     chain.fund(wallets.sender.publicKey, FUNDED_UNITS);
     const publicId = await fundRain();
@@ -312,6 +320,9 @@ describe("USD budgets in the composer", () => {
     assert.equal(preview.price?.priceUsd, "0.00000187");
     assert.equal(preview.price?.sourceTime, "2026-12-14T11:59:00.000Z", "CoinGecko's own time is shown");
     assert.equal(preview.usd?.share, "1.2499999999982");
+    assert.equal(preview.sizing.budgetKind, "usd", "Why this amount? explains the same figures");
+    assert.equal(preview.sizing.shareUnits, preview.shareUnits);
+    assert.equal(preview.sizing.usd?.perGuestUsd, preview.usd?.share);
 
     const publicId = await fundRain(usdDraft({ amount: preview.amountDisplay }));
     assert.equal(chain.balanceOf(wallets.sender.publicKey), SENDER_START - 267_379_679_144n);

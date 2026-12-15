@@ -1,6 +1,7 @@
 import { MAX_TOKEN_UNITS, formatTokenAmount, unitsForUsdBudget, usdValueOfUnits } from "../market/amounts";
 import { parseDecimal, toPlainString, type Decimal } from "../market/decimal";
 import type { PriceView } from "../market/handlers";
+import type { SizingPreview } from "../market/sizing";
 import type { AmountMode } from "./compose";
 import type { DropToken } from "./deps";
 import { DropError } from "./errors";
@@ -107,6 +108,43 @@ export function checkReviewedUnits(quote: BudgetQuote, reviewedUnits: bigint | n
   const now = formatTokenAmount(quote.split.totalUnits, token.decimals);
   const message = `The price moved since your review. Your budget now buys ${now} ${token.symbol}. Review the new amount before funding.`;
   throw new DropError("price_changed", message, { amount: message });
+}
+
+/**
+ * The quote in the shape "Why this amount?" explains, so the review shows the formula with the exact figures
+ * it funds. It only restates the quote: there is no minimum here, so no recommendations either.
+ */
+export function sizingForQuote(quote: BudgetQuote, request: BudgetRequest, decimals: number): SizingPreview {
+  const { split, price, usd } = quote;
+  const fresh = price !== null && price.freshness.fresh && usd !== null;
+  return {
+    guestCount: split.guests,
+    decimals,
+    budgetKind: request.amountMode,
+    requestedUsd: request.amountMode === "usd" && request.amountUsd !== null ? toPlainString(request.amountUsd) : null,
+    totalUnits: split.totalUnits.toString(),
+    totalTokens: formatTokenAmount(split.totalUnits, decimals),
+    shareUnits: split.shareUnits.toString(),
+    shareTokens: formatTokenAmount(split.shareUnits, decimals),
+    fundedUnits: split.fundedUnits.toString(),
+    remainderUnits: split.remainderUnits.toString(),
+    priceStatus: price === null ? "unavailable" : fresh ? "fresh" : "stale",
+    usd:
+      fresh && price !== null
+        ? {
+            priceUsd: price.priceUsd,
+            budgetUsd: usd.budget,
+            perGuestUsd: usd.share,
+            minimumUsd: null,
+            requiredUnitsPerGuest: null,
+            meetsMinimum: null,
+            coveredGuestCeiling: null,
+          }
+        : null,
+    actions: [],
+    message: null,
+    suggestions: null,
+  };
 }
 
 async function readPrice(market: DropMarket | undefined, symbol: string, simulate: boolean): Promise<PriceView | null> {

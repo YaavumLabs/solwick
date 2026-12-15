@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { fakeMarket, priceView, stalePriceView } from "../../test-support/market";
-import { checkReviewedUnits, quoteBudget, splitGift, type BudgetRequest } from "./budget";
+import { checkReviewedUnits, quoteBudget, sizingForQuote, splitGift, type BudgetRequest } from "./budget";
 import type { DropToken } from "./deps";
 import { DropError } from "./errors";
 
@@ -114,5 +114,49 @@ describe("checkReviewedUnits", () => {
       (error: unknown) => error instanceof DropError && error.code === "price_changed" && /2659574\.46808/.test(error.message),
     );
     assert.throws(() => checkReviewedUnits(quote, null, token), (error: unknown) => error instanceof DropError && error.code === "price_changed");
+  });
+});
+
+describe("sizingForQuote", () => {
+  it("explains a USD budget with the same exact figures the review shows", async () => {
+    const request = usd("5");
+    const quote = await quoteBudget(fakeMarket(), token, request, 3, false);
+    const sizing = sizingForQuote(quote, request, token.decimals);
+    assert.equal(sizing.guestCount, 3);
+    assert.equal(sizing.decimals, 5);
+    assert.equal(sizing.budgetKind, "usd");
+    assert.equal(sizing.requestedUsd, "5");
+    assert.equal(sizing.totalUnits, FIVE_DOLLARS_UNITS.toString());
+    assert.equal(sizing.totalTokens, "2673796.79144");
+    assert.equal(sizing.shareUnits, "89126559714");
+    assert.equal(sizing.shareTokens, "891265.59714");
+    assert.equal(sizing.fundedUnits, "267379679142");
+    assert.equal(sizing.remainderUnits, "2");
+    assert.equal(sizing.priceStatus, "fresh");
+    assert.deepEqual(sizing.usd, {
+      priceUsd: "0.00000187",
+      budgetUsd: quote.usd?.budget,
+      perGuestUsd: quote.usd?.share,
+      minimumUsd: null,
+      requiredUnitsPerGuest: null,
+      meetsMinimum: null,
+      coveredGuestCeiling: null,
+    });
+    assert.deepEqual(sizing.actions, []);
+    assert.equal(sizing.message, null);
+    assert.equal(sizing.suggestions, null);
+  });
+
+  it("has no USD figures for a token budget on a stale or missing price", async () => {
+    const request = tokens(1_000_000_000_000n);
+    const stale = sizingForQuote(await quoteBudget(fakeMarket(stalePriceView()), token, request, 4, false), request, token.decimals);
+    assert.equal(stale.priceStatus, "stale");
+    assert.equal(stale.usd, null);
+    assert.equal(stale.budgetKind, "tokens");
+    assert.equal(stale.requestedUsd, null);
+    assert.equal(stale.shareTokens, "2500000");
+    const missing = sizingForQuote(await quoteBudget(undefined, token, request, 4, false), request, token.decimals);
+    assert.equal(missing.priceStatus, "unavailable");
+    assert.equal(missing.usd, null);
   });
 });

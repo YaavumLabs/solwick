@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { Composer } from "@/components/composer";
 import { DevnetLabel } from "@/components/meme-card";
 import { SignInButton, SignInStatus } from "@/components/sign-in-status";
+import { demoControlsOn } from "@/lib/market/server";
 import { sendableTokens } from "@/lib/server/deps";
 import { currentViewer } from "@/lib/server/viewer";
 
@@ -14,7 +15,10 @@ export default function SendPage() {
       <header className="flex flex-col gap-3">
         <DevnetLabel />
         <h1 className="text-3xl font-semibold tracking-tight">Send a meme</h1>
-        <p className="text-foreground/70">Pick a card, write a caption and add a few test tokens for a friend on GitHub.</p>
+        <p className="text-foreground/70">
+          Pick a card, write a caption and add test tokens for a friend on GitHub, or rain them on up to four friends. Budgets can be
+          set in tokens or in US dollars at the live CoinGecko price.
+        </p>
       </header>
       <Suspense fallback={<p className="text-foreground/70">Loading…</p>}>
         <SendForm />
@@ -33,11 +37,18 @@ async function SendForm() {
       </section>
     );
   }
-  const tokens = sendableTokens().map(({ symbol, name, decimals, isTestToken }) => ({ symbol, name, decimals, isTestToken }));
+  // A test token is valued by the mainnet asset its reviewed CoinGecko ID names, such as "bonk" for DEMO-BONK.
+  const tokens = sendableTokens().map(({ symbol, name, decimals, isTestToken, marketId }) => ({
+    symbol,
+    name,
+    decimals,
+    isTestToken,
+    referenceName: marketId ? marketId.toUpperCase() : null,
+  }));
   return (
     <>
       <SignInStatus viewer={viewer} returnTo="/send" />
-      <Composer tokens={tokens} />
+      <Composer tokens={tokens} demoControls={demoControlsOn()} />
     </>
   );
 }

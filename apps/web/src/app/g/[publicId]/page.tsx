@@ -48,7 +48,13 @@ async function Gift({ params }: { params: Promise<{ publicId: string }> }) {
         <p className="text-sm text-foreground/70">From @{gift.senderLogin}</p>
         <h1 className="text-3xl font-semibold tracking-tight">
           {gift.amount.display} {gift.amount.symbol}
+          {gift.guestCount > 1 ? " each" : null}
         </h1>
+        {gift.guestCount > 1 ? (
+          <p className="text-sm font-medium">
+            Token Rain for {gift.guestCount} guests: {gift.claimedCount} of {gift.guestCount} claimed
+          </p>
+        ) : null}
         {gift.amount.isTestToken ? <p className="text-sm text-foreground/60">A devnet test token with no market value.</p> : null}
       </header>
       <GiftState gift={gift} viewer={viewer} />
@@ -65,10 +71,24 @@ function GiftState({ gift, viewer }: { gift: GiftView; viewer: Viewer | null }) 
   const returnTo = `/g/${gift.publicId}`;
   if (gift.status === "funding") return <Notice title="Not ready yet">This gift has not been funded yet. Check back soon.</Notice>;
 
+  const isRain = gift.guestCount > 1;
+  if (gift.viewerClaimed && isRain) {
+    return (
+      <Notice title="You kept your share">
+        The tokens are in your wallet.{" "}
+        {gift.claimSignature ? (
+          <a href={explorerTxUrl(gift.claimSignature)} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">
+            View your claim
+          </a>
+        ) : null}
+      </Notice>
+    );
+  }
+
   if (gift.status === "claimed") {
     return (
-      <Notice title={gift.viewer === "recipient" ? "You kept it" : "Already claimed"}>
-        {gift.viewer === "recipient" ? "The tokens are in your wallet." : "This gift has already been claimed."}{" "}
+      <Notice title={gift.viewer === "recipient" ? "You kept it" : isRain ? "Every share is claimed" : "Already claimed"}>
+        {gift.viewer === "recipient" ? "The tokens are in your wallet." : isRain ? "All the guests have claimed their shares." : "This gift has already been claimed."}{" "}
         {gift.claimSignature ? (
           <a href={explorerTxUrl(gift.claimSignature)} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">
             View the claim
@@ -85,7 +105,10 @@ function GiftState({ gift, viewer }: { gift: GiftView; viewer: Viewer | null }) 
   if (gift.viewer === "anonymous") {
     return (
       <Notice title="Is this for you?">
-        <span className="mb-3 block">Sign in with the GitHub account it was sent to. You will need a Solana wallet to receive it.</span>
+        <span className="mb-3 block">
+          {isRain ? "If you are on the guest list, sign in with that GitHub account." : "Sign in with the GitHub account it was sent to."} You will need a
+          Solana wallet to receive it.
+        </span>
         <SignInButton returnTo={returnTo} label="Sign in with GitHub to claim" />
       </Notice>
     );
@@ -93,8 +116,12 @@ function GiftState({ gift, viewer }: { gift: GiftView; viewer: Viewer | null }) 
 
   if (gift.viewer === "sender") {
     return (
-      <Notice title={`Waiting for @${gift.recipientLogin}`}>
-        <span className="mb-2 block">Your gift is funded. Only @{gift.recipientLogin} can claim it.</span>
+      <Notice title={isRain ? "Waiting for your guests" : `Waiting for @${gift.recipientLogin}`}>
+        <span className="mb-2 block">
+          {isRain
+            ? `Your gift is funded. ${gift.claimedCount} of ${gift.guestCount} guests have claimed; only your guests can claim.`
+            : `Your gift is funded. Only @${gift.recipientLogin} can claim it.`}
+        </span>
         <Link href={`/drops/${gift.publicId}`} className="underline underline-offset-4">
           Share the link again
         </Link>
@@ -104,8 +131,10 @@ function GiftState({ gift, viewer }: { gift: GiftView; viewer: Viewer | null }) 
 
   if (gift.viewer === "other") {
     return (
-      <Notice title="This gift belongs to a different account">
-        <span className="mb-3 block">You are signed in as @{viewer?.login}. If the gift is yours, sign out and sign in with the GitHub account it was sent to.</span>
+      <Notice title={isRain ? "You are not on this guest list" : "This gift belongs to a different account"}>
+        <span className="mb-3 block">
+          You are signed in as @{viewer?.login}. If the gift is yours, sign out and sign in with the GitHub account it was sent to.
+        </span>
         <SignOutButton label="Sign out and switch account" />
       </Notice>
     );

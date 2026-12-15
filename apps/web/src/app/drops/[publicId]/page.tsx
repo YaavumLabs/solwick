@@ -51,7 +51,9 @@ async function Share({ params }: { params: Promise<{ publicId: string }> }) {
       <header className="flex flex-col gap-1">
         <p className="text-sm font-semibold text-emerald-700 dark:text-emerald-300">Funded</p>
         <h1 className="text-2xl font-semibold">
-          {gift.amount.display} {gift.amount.symbol} for @{gift.recipientLogin}
+          {gift.guestCount > 1
+            ? `${gift.amount.display} ${gift.amount.symbol} each for ${gift.guestCount} guests`
+            : `${gift.amount.display} ${gift.amount.symbol} for @${gift.recipientLogin}`}
         </h1>
         {gift.fundingSignature ? (
           <a href={explorerTxUrl(gift.fundingSignature)} target="_blank" rel="noopener noreferrer" className="text-sm underline underline-offset-4">
@@ -64,9 +66,35 @@ async function Share({ params }: { params: Promise<{ publicId: string }> }) {
       {/* The QR code is drawn by the qrcode library from this site's own URL, then shown as an image. */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={`data:image/svg+xml;utf8,${encodeURIComponent(qr)}`} alt={`QR code for ${url}`} width={240} height={240} className="self-center rounded-xl bg-white p-2" />
+      {gift.guestCount > 1 && gift.guests ? <GuestStatus guests={gift.guests} claimedCount={gift.claimedCount} /> : null}
       <p className="text-sm text-foreground/70">
-        {gift.status === "claimed" ? "Claimed." : gift.status === "expired" ? "This gift expired before it was claimed." : `Only @${gift.recipientLogin} can claim it, until ${new Date(gift.expiresAt).toUTCString()}.`}
+        {gift.status === "claimed"
+          ? "Claimed."
+          : gift.status === "expired"
+            ? "This gift expired before every share was claimed."
+            : gift.guestCount > 1
+              ? `Only your guests can claim, until ${new Date(gift.expiresAt).toUTCString()}. The page shows others only how many shares are claimed.`
+              : `Only @${gift.recipientLogin} can claim it, until ${new Date(gift.expiresAt).toUTCString()}.`}
       </p>
     </>
+  );
+}
+
+/** The Token Rain guest list, shown only to the sender. Claimed or not is said in words, not by colour. */
+function GuestStatus({ guests, claimedCount }: { guests: readonly { login: string; claimed: boolean }[]; claimedCount: number }) {
+  return (
+    <section aria-labelledby="guest-status" className="flex flex-col gap-2 rounded-2xl border border-foreground/15 p-4">
+      <h2 id="guest-status" className="text-base font-semibold">
+        Guests: {claimedCount} of {guests.length} claimed
+      </h2>
+      <ul className="flex flex-col gap-1 text-sm">
+        {guests.map((guest) => (
+          <li key={guest.login} className="flex justify-between gap-3">
+            <span>@{guest.login}</span>
+            <span className={guest.claimed ? "font-semibold" : "text-foreground/70"}>{guest.claimed ? "Claimed" : "Not claimed yet"}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }

@@ -8,8 +8,9 @@ import { createDropInstruction, associatedTokenAddress, dropAddress } from "../s
 import { buildUnsignedTransaction, unsignedTransactionFromMessage } from "../solana/transactions";
 import { toPlainString } from "../market/decimal";
 import type { PriceView } from "../market/handlers";
+import type { SizingPreview } from "../market/sizing";
 import { formatTokenAmount } from "./amount";
-import { checkReviewedUnits, quoteBudget, type BudgetQuote, type SplitUsd } from "./budget";
+import { checkReviewedUnits, quoteBudget, sizingForQuote, type BudgetQuote, type SplitUsd } from "./budget";
 import { rosterCommitment } from "./commitment";
 import { validateDraft, type AmountMode, type ValidDraft } from "./compose";
 import { GIFT_LIFETIME_MS, type DropDeps, type DropToken } from "./deps";
@@ -54,6 +55,8 @@ export interface DropPreview {
   readonly usd: SplitUsd | null;
   /** The CoinGecko price behind the figures, fresh or not, or null when none could be read. */
   readonly price: PriceView | null;
+  /** The same figures, shaped for "Why this amount?". */
+  readonly sizing: SizingPreview;
   readonly expiresAt: string;
 }
 
@@ -103,7 +106,7 @@ async function resolveRecipient(deps: DropDeps, viewer: Viewer, login: string): 
 async function resolveGuests(deps: DropDeps, viewer: Viewer, logins: readonly string[]): Promise<GithubAccount[]> {
   const guests: GithubAccount[] = [];
   for (const login of logins) {
-    const account = await resolveRecipient(deps, viewer, login);
+    const account = logins.length === 1 ? await resolveRecipient(deps, viewer, login) : await resolveGuest(deps, viewer, login);
     if (guests.some((guest) => guest.id === account.id)) {
       const message = `@${login} is the same GitHub account as another guest.`;
       throw new DropError("duplicate_recipient", message, { recipients: message });
@@ -111,6 +114,18 @@ async function resolveGuests(deps: DropDeps, viewer: Viewer, logins: readonly st
     guests.push(account);
   }
   return guests;
+}
+
+/** One guest of several: a refusal names the guest and lands on the guest list field. */
+async function resolveGuest(deps: DropDeps, viewer: Viewer, login: string): Promise<GithubAccount> {
+  try {
+    return await resolveRecipient(deps, viewer, login);
+  } catch (error) {
+    const reason = error instanceof DropError ? error.fields?.recipient : undefined;
+    if (!(error instanceof DropError) || reason === undefined) throw error;
+    const message = `@${login}: ${reason}`;
+    throw new DropError(error.code, message, { recipients: message });
+  }
 }
 
 const lifetimeEnd = (now: Date) => new Date(Math.floor((now.getTime() + GIFT_LIFETIME_MS) / 1000) * 1000);
@@ -141,6 +156,7 @@ export async function previewDrop(deps: DropDeps, viewer: Viewer, input: unknown
     remainderDisplay: display(split.remainderUnits),
     usd: quote.usd,
     price: quote.price,
+    sizing: sizingForQuote(quote, draft, token.decimals),
     expiresAt: lifetimeEnd(deps.now()).toISOString(),
   };
 }
