@@ -96,7 +96,7 @@ function TrailBody({ trail, publicId }: { trail: TrailView; publicId: string }) 
           <Total label="Passed on along the way" amount={totals.passed.display} symbol={symbol} />
           <Total label="Waiting to be claimed" amount={totals.waiting.display} symbol={symbol} />
           {totals.expired.units !== "0" ? <Total label="Expired, refundable" amount={totals.expired.display} symbol={symbol} /> : null}
-          {totals.refunded.units !== "0" ? <Total label="Refunded to the sender" amount={totals.refunded.display} symbol={symbol} /> : null}
+          {totals.refunded.units !== "0" ? <Total label="Refunded to whoever sent it" amount={totals.refunded.display} symbol={symbol} /> : null}
         </dl>
         <p className="text-sm">
           {totals.balanced ? "Balanced: what was kept, waiting, expired or refunded adds up to what was funded." : "These numbers do not balance yet. Reload in a minute while the network catches up."}
@@ -118,8 +118,8 @@ const STATUS_LABEL: Record<TrailStepStatus, string> = {
   kept: "Kept",
   passed: "Kept some, passed the rest",
   waiting: "Waiting to be claimed",
-  expired: "Expired, refundable to the sender",
-  refunded: "Expired and refunded to the sender",
+  expired: "Expired, refundable to whoever sent it",
+  refunded: "Expired and refunded to whoever sent it",
 };
 
 function personLabel(person: TrailPerson): string {
@@ -140,7 +140,7 @@ function describeStep(step: TrailStep, symbol: string): string {
     case "waiting":
       return `${from} sent ${share} to ${to}. Not claimed yet.`;
     case "expired":
-      return `${from} sent ${share} to ${to}. It expired unclaimed and can be refunded to the sender.`;
+      return `${from} sent ${share} to ${to}. It expired unclaimed and can be refunded to ${from === "You" ? "you" : from}.`;
     case "refunded":
       return `${from} sent ${share} to ${to}. It expired unclaimed, and ${step.refunded.display} ${symbol} went back to ${from === "You" ? "you" : from}.`;
   }

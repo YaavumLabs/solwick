@@ -83,8 +83,8 @@ Gifts normally last seven days. For this check set `GIFT_LIFETIME_MINUTES=5` in 
 1. As A, send 1,000 DEMO-BONK to B. Nobody claims it.
 2. After five minutes, open the gift as B. It has expired and can no longer be claimed.
 3. As A, open the gift. It offers **Refund unclaimed 1,000 DEMO-BONK**. Press it; no wallet is needed. It confirms, and **View the refund** opens the explorer: the approver paid the fee and A's wallet got the 1,000 back.
-4. Open **Follow the meme** for that gift. The step reads **Expired and refunded to the sender**.
-5. A refund for a passed gift goes to the person who passed it, not the original sender. As A, send 1,000 to B. As B, keep 60% and pass the rest to C within the five minutes. C does not claim. After the child gift expires, B opens the child's share page, presses **Refund unclaimed**, and the 400 return to B's wallet.
+4. Open **Follow the meme** for that gift. The step reads **Expired and refunded to whoever sent it**, and says the 1,000 went back to A.
+5. A refund for a passed gift goes to the person who passed it, not the original sender. As A, send 1,000 to B. As B, keep 60% and pass the rest to C within the five minutes. C does not claim. After the child gift expires, B opens the child's share page, presses **Refund unclaimed**, and the 400 return to B's wallet. The trail says they went back to B, not A.
 6. Remove `GIFT_LIFETIME_MINUTES` and restart.
 
 Proves: unclaimed money returns to whoever funded it, and the server cannot send it anywhere else.

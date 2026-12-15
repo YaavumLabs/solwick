@@ -87,6 +87,19 @@ describe("GitHub lookups", () => {
     assert.equal((await findDropByPublicId(h.db, gift))?.slot.providerUserId, "999");
   });
 
+  it("drops a cached \"no such login\" once someone signs in holding that login", async () => {
+    await rejectsWith(h.fundGift("newcomer", "1000"), "recipient_not_found");
+    // The login is created on GitHub and its owner signs in here, within the minute the miss is cached.
+    owners.set("newcomer", 777);
+    later(1_000);
+    await signIn("777", "newcomer");
+    later(1_000);
+
+    const gift = await h.fundGift("newcomer", "1000");
+    assert.equal(lookups, 2, "the cached miss was not used");
+    assert.equal((await findDropByPublicId(h.db, gift))?.slot.providerUserId, "777");
+  });
+
   it("matches claims on the numeric ID, so a login that changed hands cannot claim the old owner's gift", async () => {
     // Bound while @creator was account 200. The login then moves to account 999 before anyone signs in.
     const gift = await h.fundGift("creator", "1000");

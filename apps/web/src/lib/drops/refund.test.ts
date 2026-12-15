@@ -192,6 +192,26 @@ describe("refunding an expired gift", () => {
     assert.equal(resubmitted.state, "submitted", "a submit of a refund only reports its state");
   });
 
+  it("pauses refunds while the approver is low on SOL, and sends nothing", async () => {
+    const gift = await h.fundGift("creator", "1000");
+    await expire(gift);
+    h.chain.setLamports(h.approver.publicKey, 1_000);
+    await rejectsWith(refund("friend", gift), "claims_paused");
+    assert.equal(h.chain.balanceOf(h.wallet("friend").publicKey), FRIEND_START - tokens(1000n), "nothing moved");
+  });
+
+  it("sends one refund when two arrive at once with different retry keys", async () => {
+    const gift = await h.fundGift("creator", "1000");
+    await expire(gift);
+    const results = await Promise.allSettled([refund("friend", gift), refund("friend", gift)]);
+    const confirmed = results.filter((r) => r.status === "fulfilled" && r.value.state === "confirmed");
+    assert.equal(confirmed.length, 1, "exactly one refund confirmed");
+    const other = results.find((r) => !(r.status === "fulfilled" && r.value.state === "confirmed"));
+    assert.ok(other?.status === "rejected", "the other was refused");
+    assert.match(String((other.reason as { code?: string }).code), /^(conflict|already_refunded)$/);
+    assert.equal(h.chain.balanceOf(h.wallet("friend").publicKey), FRIEND_START, "the tokens came back once");
+  });
+
   it("marks a refund the program refuses as failed, and lets the sender try again", async () => {
     const gift = await h.fundGift("creator", "1000");
     await expire(gift);
