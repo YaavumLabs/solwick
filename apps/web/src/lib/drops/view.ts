@@ -1,11 +1,19 @@
 import type { Viewer } from "../auth/session";
-import { findDropById, findDropByPublicId, findHandoffForSlot, hasOpenOperationFor, type DropRecord, type GuestSlotRecord } from "../db/drop-store";
+import {
+  findDropById,
+  findDropByPublicId,
+  findHandoffForSlot,
+  hasOpenOperationFor,
+  hasOpenRefund,
+  type DropRecord,
+  type GuestSlotRecord,
+} from "../db/drop-store";
 import type { Queryable } from "../db/types";
 import { canPassAtDepth } from "../solana/codec";
 import { formatTokenAmount } from "./amount";
 import { CLAIM_CUTOFF_MS } from "./deps";
 import { isPublicId } from "./inputs";
-import { claimedCount, selectSlot } from "./slots";
+import { claimedCount, isPastDeadline, selectSlot, unclaimedUnits } from "./slots";
 
 /**
  * The gift page's data. It reads the database only: loading the page never calls the chain, never
@@ -62,6 +70,26 @@ export interface GiftView {
   readonly handoff?: GiftHandoff;
   /** This gift is part of a trail (it came from one, or was passed on) and the viewer took part in it. */
   readonly hasTrail: boolean;
+  /**
+   * Only for the account that funded the gift (its sender, or the passer of a child gift), while shares are
+   * still unclaimed and nothing was refunded: what a refund would return once the gift expires.
+   */
+  readonly refundable?: GiftAmount;
+  /** The funder may press "Refund unclaimed" now: the gift has expired and no refund is on its way. */
+  readonly canRefund: boolean;
+  /** The funder asked for a refund that the network has not settled yet. */
+  readonly refundPending: boolean;
+  /** The unclaimed shares went back to the funder. Shown to everyone, like the funding transaction. */
+  readonly refund?: GiftRefund;
+}
+
+export interface GiftAmount {
+  readonly units: string;
+  readonly display: string;
+}
+
+export interface GiftRefund extends GiftAmount {
+  readonly signature: string;
 }
 
 export interface GiftHandoff {
@@ -103,6 +131,7 @@ export async function getGiftView(db: Queryable, publicId: string, viewer: Viewe
   const pendingTransfer =
     viewer !== null && role === "recipient" && ownSlotOpen && status === "claimable" && (await hasOpenOperationFor(db, drop.id, viewer.identityId));
   const passedOn = handoff !== undefined || (role === "sender" && isRain && (await anySlotPassedOn(db, drop)));
+  const refunds = await refundView(db, drop, role, now);
 
   return {
     publicId: drop.publicId,
@@ -140,7 +169,22 @@ export async function getGiftView(db: Queryable, publicId: string, viewer: Viewe
     pendingTransfer,
     ...(handoff ? { handoff } : {}),
     hasTrail: participant && (drop.parentDropId !== null || passedOn),
+    ...refunds,
   };
+}
+
+type RefundFields = Pick<GiftView, "refundable" | "canRefund" | "refundPending" | "refund">;
+
+/** The refund part of the page. Only the funder may refund; a finished refund is public, like the funding. */
+async function refundView(db: Queryable, drop: DropRecord, role: GiftViewerRole, now: Date): Promise<RefundFields> {
+  const amount = (units: bigint): GiftAmount => ({ units: units.toString(), display: formatTokenAmount(units, drop.asset.decimals) });
+  if (drop.refundSignature && drop.refundedUnits !== null) {
+    return { canRefund: false, refundPending: false, refund: { ...amount(drop.refundedUnits), signature: drop.refundSignature } };
+  }
+  const owed = drop.state === "funded" ? unclaimedUnits(drop) : 0n;
+  if (role !== "sender" || owed === 0n) return { canRefund: false, refundPending: false };
+  const refundPending = await hasOpenRefund(db, drop.id);
+  return { refundable: amount(owed), canRefund: !refundPending && isPastDeadline(drop, now), refundPending };
 }
 
 /** Whether any guest of this gift passed part of their share on. */

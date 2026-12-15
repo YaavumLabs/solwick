@@ -13,3 +13,13 @@ export function selectSlot(drop: Pick<DropRecord, "slots">, viewer: Pick<Viewer,
 export function claimedCount(drop: Pick<DropRecord, "slots">): number {
   return drop.slots.filter((slot) => slot.status === "claimed").length;
 }
+
+/** What is still owed to the guests who have not claimed: one share each. Zero once every share is claimed. */
+export function unclaimedUnits(drop: Pick<DropRecord, "shareUnits" | "slots">): bigint {
+  return drop.shareUnits * BigInt(drop.slots.length - claimedCount(drop));
+}
+
+/** Whether the gift's deadline has passed as the program sees it (whole seconds, now >= expires_at), so it can be refunded. */
+export function isPastDeadline(drop: Pick<DropRecord, "expiresAt">, now: Date): boolean {
+  return Math.floor(now.getTime() / 1000) >= Math.floor(drop.expiresAt.getTime() / 1000);
+}

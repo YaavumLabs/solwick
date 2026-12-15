@@ -6,7 +6,7 @@ import type { Queryable } from "./types";
  *
  * M3 adds passing a gift on: a child gift records its parent and depth, a `pass` operation records the
  * child it funds, and a `handoff` row is written only once the chain confirms the split. M4 adds Token
- * Rain guest lists (`mode 'rain'`, one slot per account).
+ * Rain guest lists (`mode 'rain'`, one slot per account). M5 adds refunds of expired gifts.
  *
  * Money is stored in integer base units as NUMERIC(20,0), which holds every u64 exactly, and is read
  * back as text so it never passes through a float. A gift is called `meme_drop` because DROP is an SQL
@@ -86,6 +86,9 @@ CREATE TABLE IF NOT EXISTS meme_drop (
   state TEXT NOT NULL DEFAULT 'funding' CHECK (state IN ('funding', 'funded')),
   funding_signature TEXT UNIQUE,
   funded_at TIMESTAMPTZ,
+  refund_signature TEXT UNIQUE,
+  refunded_units NUMERIC(20,0) CHECK (refunded_units > 0),
+  refunded_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL
 );
 
@@ -124,7 +127,7 @@ CREATE TABLE IF NOT EXISTS handoff (
 CREATE TABLE IF NOT EXISTS operation (
   id TEXT PRIMARY KEY CHECK (id ~ '^[A-Za-z0-9_-]{16,64}$'),
   idempotency_key TEXT NOT NULL UNIQUE,
-  kind TEXT NOT NULL CHECK (kind IN ('fund', 'claim', 'pass')),
+  kind TEXT NOT NULL CHECK (kind IN ('fund', 'claim', 'pass', 'refund')),
   identity_id BIGINT NOT NULL REFERENCES identity(id),
   drop_id BIGINT NOT NULL REFERENCES meme_drop(id),
   child_drop_id BIGINT REFERENCES meme_drop(id),
@@ -151,11 +154,18 @@ CREATE INDEX IF NOT EXISTS meme_drop_parent_idx ON meme_drop (parent_drop_id);
 
 ALTER TABLE operation ADD COLUMN IF NOT EXISTS child_drop_id BIGINT REFERENCES meme_drop(id);
 ALTER TABLE operation DROP CONSTRAINT IF EXISTS operation_kind_check;
-ALTER TABLE operation ADD CONSTRAINT operation_kind_check CHECK (kind IN ('fund', 'claim', 'pass'));
+ALTER TABLE operation ADD CONSTRAINT operation_kind_check CHECK (kind IN ('fund', 'claim', 'pass', 'refund'));
 ALTER TABLE operation DROP CONSTRAINT IF EXISTS operation_child_check;
 ALTER TABLE operation ADD CONSTRAINT operation_child_check CHECK ((kind = 'pass') = (child_drop_id IS NOT NULL));
 CREATE INDEX IF NOT EXISTS operation_child_idx ON operation (child_drop_id);
 CREATE UNIQUE INDEX IF NOT EXISTS operation_slot_in_flight_idx ON operation (drop_id, slot_index) WHERE kind IN ('claim', 'pass') AND state IN ('cosigning', 'submitted');
+
+-- M5: refunding an expired gift. The program returns the unclaimed shares to the recorded funder; the
+-- database records it once the chain confirms. One refund of a gift may be in flight at a time.
+ALTER TABLE meme_drop ADD COLUMN IF NOT EXISTS refund_signature TEXT UNIQUE;
+ALTER TABLE meme_drop ADD COLUMN IF NOT EXISTS refunded_units NUMERIC(20,0) CHECK (refunded_units > 0);
+ALTER TABLE meme_drop ADD COLUMN IF NOT EXISTS refunded_at TIMESTAMPTZ;
+CREATE UNIQUE INDEX IF NOT EXISTS operation_refund_in_flight_idx ON operation (drop_id) WHERE kind = 'refund' AND state IN ('cosigning', 'submitted');
 `;
 
 /** Runs the statements one at a time, since a prepared query may hold only one. */

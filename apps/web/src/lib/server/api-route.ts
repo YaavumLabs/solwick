@@ -11,6 +11,8 @@ export const limits = {
   create: createRateLimiter({ limit: 10, windowMs: 60_000 }),
   claim: createRateLimiter({ limit: 10, windowMs: 60_000 }),
   pass: createRateLimiter({ limit: 10, windowMs: 60_000 }),
+  /** The approver pays each refund's fee, and a gift is refunded once, so a handful a minute is plenty. */
+  refund: createRateLimiter({ limit: 5, windowMs: 60_000 }),
   /** The split slider asks as it moves, debounced in the browser. It reads the database only. */
   split: createRateLimiter({ limit: 90, windowMs: 60_000 }),
   submit: createRateLimiter({ limit: 20, windowMs: 60_000 }),

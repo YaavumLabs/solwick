@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { Suspense, type ReactNode } from "react";
 import { ClaimPanel } from "@/components/claim-panel";
 import { DevnetLabel, MemeCard } from "@/components/meme-card";
+import { RefundNotice } from "@/components/refund-notice";
 import { SignInButton, SignOutButton } from "@/components/sign-in-status";
 import { explorerAddressUrl, explorerTxUrl } from "@/lib/config";
 import { getGiftView, type GiftView } from "@/lib/drops/view";
@@ -90,6 +91,16 @@ function GiftState({ gift, viewer }: { gift: GiftView; viewer: Viewer | null }) 
           </Link>
         ) : null}
       </Notice>
+    );
+  }
+
+  // A refund, or the funder's "Refund unclaimed" once the gift has expired.
+  if (gift.refund || gift.refundPending || (gift.status === "expired" && gift.refundable)) {
+    return (
+      <>
+        <RefundNotice gift={gift} />
+        {gift.hasTrail ? <TrailLink publicId={gift.publicId} /> : null}
+      </>
     );
   }
 

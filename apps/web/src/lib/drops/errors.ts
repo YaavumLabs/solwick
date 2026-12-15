@@ -23,7 +23,10 @@ export type DropErrorCode =
   | "price_unavailable"
   | "price_stale"
   | "price_changed"
-  | "max_depth";
+  | "max_depth"
+  | "not_expired"
+  | "already_refunded"
+  | "nothing_to_refund";
 
 const STATUS: Record<DropErrorCode, number> = {
   invalid_input: 400,
@@ -47,6 +50,9 @@ const STATUS: Record<DropErrorCode, number> = {
   price_stale: 503,
   price_changed: 409,
   max_depth: 409,
+  not_expired: 409,
+  already_refunded: 409,
+  nothing_to_refund: 409,
 };
 
 export class DropError extends Error {
@@ -73,6 +79,9 @@ const PROGRAM_MESSAGES: Record<string, string> = {
   MaxDepthReached: "This gift has been passed on as many times as allowed. Keep it instead.",
   InvalidSplit: "That split was not accepted. Keep part and pass on the rest, or keep all of it.",
   AlreadyRefunded: "This gift was already refunded.",
+  DropNotExpired: "This gift has not expired yet, so it cannot be refunded.",
+  NothingToRefund: "Every share was claimed, so there is nothing to refund.",
+  WrongRefundWallet: "A refund can only go to the wallet that funded the gift.",
 };
 
 /** A plain reason for a refused transaction, from the program's logs. Never echoes raw logs. */

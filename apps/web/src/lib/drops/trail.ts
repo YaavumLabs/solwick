@@ -25,7 +25,7 @@ import { selectSlot } from "./slots";
  * directly before and after them, and nobody else's. Links are given only for the viewer's own steps.
  */
 
-export type TrailStepStatus = "kept" | "passed" | "waiting" | "expired";
+export type TrailStepStatus = "kept" | "passed" | "waiting" | "expired" | "refunded";
 
 export interface TrailAmount {
   /** Exact base units, as a decimal string. */
@@ -50,6 +50,8 @@ export interface TrailStep {
   readonly share: TrailAmount;
   readonly kept: TrailAmount;
   readonly passed: TrailAmount;
+  /** Returned to whoever funded this gift after it expired unclaimed. Zero unless the status is "refunded". */
+  readonly refunded: TrailAmount;
   readonly expiresAt: string;
   /** Only for a step the viewer sent or received. */
   readonly publicId?: string;
@@ -66,7 +68,9 @@ export interface TrailTotals {
   readonly waiting: TrailAmount;
   /** In the last gift, past its deadline: refundable to the person who funded or passed it on. */
   readonly expired: TrailAmount;
-  /** funded = kept + waiting + expired, and every pass moved exactly what the next gift holds. */
+  /** In the last gift, refunded to the person who funded or passed it on after it expired unclaimed. */
+  readonly refunded: TrailAmount;
+  /** funded = kept + waiting + expired + refunded, and every pass moved exactly what the next gift holds. */
   readonly balanced: boolean;
 }
 
@@ -140,6 +144,7 @@ export async function getTrailView(
     const status = stepStatus(hop, now);
     const kept = status === "passed" && handoff ? handoff.keptUnits : status === "kept" ? drop.shareUnits : 0n;
     const passed = status === "passed" && handoff ? handoff.passedUnits : 0n;
+    const refunded = status === "refunded" ? drop.shareUnits : 0n;
     const ownStep = mine.includes(index) || mine.includes(index + 1);
     return {
       position: index + 1,
@@ -152,6 +157,7 @@ export async function getTrailView(
       share: amount(drop.shareUnits),
       kept: amount(kept),
       passed: amount(passed),
+      refunded: amount(refunded),
       expiresAt: drop.expiresAt.toISOString(),
       ...(ownStep ? { publicId: drop.publicId } : {}),
     };
@@ -222,6 +228,8 @@ async function walk(db: Queryable, root: DropRecord, rootSlot: GuestSlotRecord):
 
 function stepStatus({ drop, slot, handoff }: Hop, now: Date): TrailStepStatus {
   if (slot.status === "claimed") return handoff ? "passed" : "kept";
+  // A refund returns every unclaimed share of the gift, so this slot's share went back to the funder.
+  if (drop.refundSignature) return "refunded";
   return now.getTime() >= drop.expiresAt.getTime() - CLAIM_CUTOFF_MS ? "expired" : "waiting";
 }
 
@@ -232,14 +240,16 @@ function totalsOf(funded: bigint, steps: readonly TrailStep[], amount: (units: b
   const last = steps[steps.length - 1];
   const waiting = last.status === "waiting" ? BigInt(last.share.units) : 0n;
   const expired = last.status === "expired" ? BigInt(last.share.units) : 0n;
+  const refunded = sum((step) => step.refunded);
 
-  // Each step either settled its whole share (kept plus passed) or is the last one, still open.
+  // Each step either settled its whole share (kept plus passed) or is the last one: still open, or refunded.
   // Each pass moved exactly what the next gift holds.
   const everyStepAddsUp = steps.every((step, index) => {
     const share = BigInt(step.share.units);
     const settled = BigInt(step.kept.units) + BigInt(step.passed.units);
     const next = steps[index + 1];
     if (step.status === "waiting" || step.status === "expired") return next === undefined && settled === 0n;
+    if (step.status === "refunded") return next === undefined && settled === 0n && BigInt(step.refunded.units) === share;
     if (settled !== share) return false;
     if (step.status === "kept") return next === undefined;
     return next !== undefined && BigInt(next.share.units) === BigInt(step.passed.units);
@@ -251,6 +261,7 @@ function totalsOf(funded: bigint, steps: readonly TrailStep[], amount: (units: b
     passed: amount(passed),
     waiting: amount(waiting),
     expired: amount(expired),
-    balanced: everyStepAddsUp && funded === kept + waiting + expired,
+    refunded: amount(refunded),
+    balanced: everyStepAddsUp && funded === kept + waiting + expired + refunded,
   };
 }

@@ -5,6 +5,7 @@ import QRCode from "qrcode";
 import { Suspense } from "react";
 import { CopyLink } from "@/components/copy-link";
 import { DevnetLabel, MemeCard } from "@/components/meme-card";
+import { RefundNotice } from "@/components/refund-notice";
 import { SignInButton } from "@/components/sign-in-status";
 import { explorerTxUrl } from "@/lib/config";
 import { getGiftView } from "@/lib/drops/view";
@@ -77,6 +78,7 @@ async function Share({ params }: { params: Promise<{ publicId: string }> }) {
               ? `Only your guests can claim, until ${new Date(gift.expiresAt).toUTCString()}. The page shows others only how many shares are claimed.`
               : `Only @${gift.recipientLogin} can claim it, until ${new Date(gift.expiresAt).toUTCString()}.`}
       </p>
+      <RefundNotice gift={gift} />
       {gift.hasTrail ? (
         <Link href={`/g/${gift.publicId}/trail`} className="text-sm underline underline-offset-4">
           Follow the meme

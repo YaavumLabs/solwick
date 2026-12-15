@@ -1,4 +1,4 @@
-import { PublicKey, type Transaction } from "@solana/web3.js";
+import { PublicKey, Transaction } from "@solana/web3.js";
 import type { Viewer } from "../auth/session";
 import {
   findDropById,
@@ -7,6 +7,7 @@ import {
   findOperation,
   insertHandoff,
   markDropFunded,
+  markDropRefunded,
   markOperationConfirmed,
   markOperationFailed,
   markOperationSubmitted,
@@ -21,7 +22,7 @@ import {
 import { isUniqueViolation } from "../db/types";
 import { ChainSendError, ChainUnavailableError, type ConfirmOutcome } from "../solana/chain";
 import { isSlotClaimed, type MemeDropAccount } from "../solana/codec";
-import { TransactionMismatchError, cosign, signatureOf, verifySignedTransaction } from "../solana/transactions";
+import { TransactionMismatchError, cosign, signatureOf, unsignedTransactionFromMessage, verifySignedTransaction } from "../solana/transactions";
 import { claimBudgetRefusal, claimRefusal, inFlightConflict, inFlightRefusal, wrongAccount } from "./claim";
 import type { DropDeps } from "./deps";
 import { DropError, chainRefusalReason } from "./errors";
@@ -119,8 +120,9 @@ const operationSlot = (ctx: Context): GuestSlotRecord | null =>
 export async function submitOperation(deps: DropDeps, viewer: Viewer, operationId: string, signed: unknown): Promise<OperationView> {
   const ctx = await load(deps, viewer, operationId);
   const { op } = ctx;
-  // A repeat submit, or one racing another tab, reports the current state instead of sending again.
-  if (op.state !== "prepared") return refresh(deps, ctx);
+  // A repeat submit, or one racing another tab, reports the current state instead of sending again. A
+  // refund is signed by the approver alone (sendRefund), so a copy from the browser is never used.
+  if (op.state !== "prepared" || op.kind === "refund") return refresh(deps, ctx);
 
   let tx: Transaction;
   try {
@@ -146,7 +148,37 @@ export async function submitOperation(deps: DropDeps, viewer: Viewer, operationI
     await markOperationFailed(deps.db, op.id, "The signed transaction could not be completed. Start again.", deps.now());
     throw new DropError("transaction_mismatch", "The signed transaction could not be completed.");
   }
+  return sendAndSettle(deps, ctx, raw, signature);
+}
 
+/**
+ * Sends a refund, which only the approver signs: the program fixes its amount (the unclaimed shares) and its
+ * destination (the recorded funder), so no wallet has to approve it. lib/drops/refund.ts checks who may ask.
+ */
+export async function sendRefund(deps: DropDeps, viewer: Viewer, operationId: string): Promise<OperationView> {
+  const ctx = await load(deps, viewer, operationId);
+  const { op } = ctx;
+  if (op.kind !== "refund") throw new DropError("not_found", "That request was not found.");
+  if (op.state !== "prepared") return refresh(deps, ctx);
+  // The database refuses this while another refund of the same gift is on its way.
+  if (!(await reserveSlotCosign(deps, op.id))) return refresh(deps, ctx);
+
+  let raw: Uint8Array;
+  let signature: string;
+  try {
+    const tx = Transaction.from(Buffer.from(unsignedTransactionFromMessage(op.messageBase64), "base64"));
+    raw = cosign(tx, deps.approver, op.messageBase64);
+    signature = signatureOf(tx);
+  } catch {
+    await markOperationFailed(deps.db, op.id, "The refund could not be signed. Start again.", deps.now());
+    throw new DropError("transaction_mismatch", "The refund could not be signed.");
+  }
+  return sendAndSettle(deps, ctx, raw, signature);
+}
+
+/** Records the signature, sends the transaction and settles it once the network answers. */
+async function sendAndSettle(deps: DropDeps, ctx: Context, raw: Uint8Array, signature: string): Promise<OperationView> {
+  const { op } = ctx;
   if (!(await markOperationSubmitted(deps.db, op.id, signature, deps.now()))) return refresh(deps, ctx);
   const submitted: Context = { ...ctx, op: { ...op, state: "submitted", signature } };
 
@@ -237,7 +269,8 @@ async function settle(deps: DropDeps, ctx: Context, outcome: ConfirmOutcome): Pr
   }
 
   const signature = op.signature ?? "";
-  const problem = await chainProblem(deps, ctx);
+  const account = await deps.chain.readDrop(new PublicKey(drop.dropAddress));
+  const problem = await chainProblem(deps, ctx, account);
   if (problem) {
     await markOperationFailed(deps.db, op.id, problem, now);
     return toView(ctx, { state: "failed", failureReason: problem });
@@ -248,6 +281,7 @@ async function settle(deps: DropDeps, ctx: Context, outcome: ConfirmOutcome): Pr
   const slot = operationSlot(ctx);
   await deps.db.transaction(async (tx) => {
     if (op.kind === "fund") await markDropFunded(tx, drop.id, signature, now);
+    else if (op.kind === "refund" && account) await markDropRefunded(tx, drop.id, signature, account.refundedUnits, now);
     else if (slot) await markSlotClaimed(tx, { dropId: drop.id, slotIndex: slot.index, wallet: op.wallet, identityId: op.identityId, signature }, now);
     if (op.kind === "pass" && child && slot) {
       await markDropFunded(tx, child.id, signature, now);
@@ -271,11 +305,11 @@ async function settle(deps: DropDeps, ctx: Context, outcome: ConfirmOutcome): Pr
 }
 
 /** Checks the accounts on chain are what the database describes. Null when they match. */
-async function chainProblem(deps: DropDeps, ctx: Context): Promise<string | null> {
+async function chainProblem(deps: DropDeps, ctx: Context, account: MemeDropAccount | null): Promise<string | null> {
   const { op, drop, child } = ctx;
-  const account = await deps.chain.readDrop(new PublicKey(drop.dropAddress));
   if (!account) return "The gift was not found on chain.";
   if (op.kind === "fund") return matchesSaved(deps, drop, account, op.wallet) ? null : "The gift on chain does not match the one prepared.";
+  if (op.kind === "refund") return account.refunded && account.refundedUnits > 0n ? null : "The refund did not reach the gift on chain.";
   const slot = operationSlot(ctx);
   if (!slot) return "The guest slot for this request was not found.";
   if (!isSlotClaimed(account, slot.index)) return "The claim did not reach the gift on chain.";

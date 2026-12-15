@@ -94,6 +94,10 @@ export interface DropRecord {
   readonly mode: DropMode;
   readonly state: DropState;
   readonly fundingSignature: string | null;
+  /** The confirmed `refund_expired` transaction, once the unclaimed shares went back to the funder. */
+  readonly refundSignature: string | null;
+  /** What the refund returned, in base units, as the chain recorded it. */
+  readonly refundedUnits: bigint | null;
   readonly createdAt: Date;
   readonly asset: {
     readonly id: string;
@@ -113,8 +117,11 @@ export interface DropRecord {
   readonly slots: readonly GuestSlotRecord[];
 }
 
-/** "pass" keeps part of a slot's share and funds a child gift with the rest (`claim_and_pass`). */
-export type OperationKind = "fund" | "claim" | "pass";
+/**
+ * "pass" keeps part of a slot's share and funds a child gift with the rest (`claim_and_pass`). "refund"
+ * returns an expired gift's unclaimed shares to its funder (`refund_expired`); only the approver signs it.
+ */
+export type OperationKind = "fund" | "claim" | "pass" | "refund";
 export type OperationState = "prepared" | "cosigning" | "submitted" | "confirmed" | "failed";
 
 export interface NewOperation {
@@ -238,6 +245,8 @@ interface DropRow {
   mode: DropMode;
   state: DropState;
   funding_signature: string | null;
+  refund_signature: string | null;
+  refunded_units: string | null;
   created_at: Date;
   asset_id: string;
   mint: string;
@@ -264,7 +273,7 @@ const DROP_SELECT = `
     d.sender_identity_id::text, sender.login AS sender_login, sender.provider_user_id AS sender_provider_user_id,
     d.funder_wallet, d.approver, d.share_units::text,
     d.slot_count, d.roster_commitment_hex, d.expires_at, d.caption, d.template_id, d.alt_text, d.mode, d.state,
-    d.funding_signature, d.created_at,
+    d.funding_signature, d.refund_signature, d.refunded_units::text, d.created_at,
     a.id::text AS asset_id, a.mint, a.token_program, a.decimals, a.symbol, a.name, a.is_test_token,
     s.id::text AS slot_id, s.slot_index, s.provider, s.provider_user_id, s.recipient_login, s.salt_hex, s.status, s.bound_wallet,
     s.claim_signature, s.claimed_at
@@ -326,6 +335,8 @@ function toDrop(row: DropRow, slots: readonly GuestSlotRecord[]): DropRecord {
     mode: row.mode,
     state: row.state,
     fundingSignature: row.funding_signature,
+    refundSignature: row.refund_signature,
+    refundedUnits: row.refunded_units === null ? null : BigInt(row.refunded_units),
     createdAt: new Date(row.created_at),
     asset: {
       id: row.asset_id,
@@ -366,6 +377,15 @@ export async function markDropFunded(db: Queryable, dropId: string, signature: s
   const { rows } = await db.query<{ id: string }>(
     "UPDATE meme_drop SET state = 'funded', funding_signature = $2, funded_at = $3 WHERE id = $1 AND state = 'funding' RETURNING id::text",
     [dropId, signature, now],
+  );
+  return rows.length === 1;
+}
+
+/** Records the confirmed refund and what it returned. True only for the call that made the change. */
+export async function markDropRefunded(db: Queryable, dropId: string, signature: string, units: bigint, now: Date): Promise<boolean> {
+  const { rows } = await db.query<{ id: string }>(
+    "UPDATE meme_drop SET refund_signature = $2, refunded_units = $3::numeric, refunded_at = $4 WHERE id = $1 AND refund_signature IS NULL RETURNING id::text",
+    [dropId, signature, units.toString(), now],
   );
   return rows.length === 1;
 }
@@ -522,6 +542,15 @@ export async function hasOpenOperationFor(db: Queryable, dropId: string, identit
   const { rows } = await db.query<{ id: string }>(
     "SELECT id FROM operation WHERE drop_id = $1 AND identity_id = $2 AND kind IN ('claim', 'pass') AND state IN ('cosigning', 'submitted') LIMIT 1",
     [dropId, identityId],
+  );
+  return rows.length > 0;
+}
+
+/** Whether a refund of this gift was sent, or is being signed, and its result is not recorded yet. */
+export async function hasOpenRefund(db: Queryable, dropId: string): Promise<boolean> {
+  const { rows } = await db.query<{ id: string }>(
+    "SELECT id FROM operation WHERE drop_id = $1 AND kind = 'refund' AND state IN ('cosigning', 'submitted') LIMIT 1",
+    [dropId],
   );
   return rows.length > 0;
 }
