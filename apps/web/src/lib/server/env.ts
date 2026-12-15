@@ -31,6 +31,8 @@ export interface EnvReader {
   databaseUrl(): string;
   rpcUrl(): string;
   approver(): Keypair;
+  /** A demo lifetime for new gifts, from GIFT_LIFETIME_MINUTES. Undefined means the seven-day default. */
+  giftLifetimeMs(): number | undefined;
 }
 
 type Source = Readonly<Record<string, string | undefined>>;
@@ -38,6 +40,10 @@ type ReadFile = (path: string) => string;
 
 const MIN_SESSION_SECRET_LENGTH = 32;
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+/** Long enough to claim or pass well before the 90-second claim cutoff; at most the seven-day default. */
+const MIN_GIFT_LIFETIME_MINUTES = 5;
+const MAX_GIFT_LIFETIME_MINUTES = 7 * 24 * 60;
+const MINUTE_MS = 60_000;
 
 export function createEnvReader(source: Source, readFile: ReadFile = (path) => readFileSync(path, "utf8")): EnvReader {
   const optional = (name: string) => {
@@ -99,6 +105,15 @@ export function createEnvReader(source: Source, readFile: ReadFile = (path) => r
       return raw;
     },
     approver: () => readApprover(optional("APPROVER_SECRET_KEY"), optional("APPROVER_KEY_PATH"), readFile),
+    giftLifetimeMs: () => {
+      const raw = optional("GIFT_LIFETIME_MINUTES");
+      if (raw === undefined) return undefined;
+      const minutes = /^\d{1,6}$/.test(raw) ? Number(raw) : Number.NaN;
+      if (!(minutes >= MIN_GIFT_LIFETIME_MINUTES && minutes <= MAX_GIFT_LIFETIME_MINUTES)) {
+        throw new EnvError(`GIFT_LIFETIME_MINUTES must be a whole number of minutes from ${MIN_GIFT_LIFETIME_MINUTES} to ${MAX_GIFT_LIFETIME_MINUTES}.`);
+      }
+      return minutes * MINUTE_MS;
+    },
   };
 }
 

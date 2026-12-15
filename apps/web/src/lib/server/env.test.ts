@@ -19,6 +19,14 @@ function noFile(): string {
 }
 
 describe("createEnvReader", () => {
+  it("keeps the seven-day gift lifetime unless a demo lifetime in whole minutes is set", () => {
+    assert.equal(createEnvReader(complete, noFile).giftLifetimeMs(), undefined);
+    assert.equal(createEnvReader({ ...complete, GIFT_LIFETIME_MINUTES: "10" }, noFile).giftLifetimeMs(), 600_000);
+    for (const bad of ["4", "10081", "2.5", "ten", "-5"]) {
+      assert.throws(() => createEnvReader({ ...complete, GIFT_LIFETIME_MINUTES: bad }, noFile).giftLifetimeMs(), /GIFT_LIFETIME_MINUTES/, bad);
+    }
+  });
+
   it("reads a complete configuration", () => {
     const env = createEnvReader(complete, noFile);
     assert.equal(env.appUrl().origin, "http://localhost:3000");

@@ -21,7 +21,7 @@ import { claimBudgetRefusal, claimRefusal, inFlightRefusal, viewerSlotIndex, wro
 import { singleGuestCommitment } from "./commitment";
 import { checkCaption } from "./compose";
 import { lifetimeEnd, resolveRecipient } from "./create";
-import type { DropDeps } from "./deps";
+import { giftLifetimeOf, type DropDeps } from "./deps";
 import { DropError } from "./errors";
 import { isPublicId, parseWallet, requestDigest, scopedIdempotencyKey } from "./inputs";
 import { computeSplit, type PassSplit } from "./split";
@@ -148,7 +148,7 @@ export async function previewPass(deps: DropDeps, viewer: Viewer, publicId: stri
     templateId: drop.templateId,
     altText: childAltText(drop, caption),
     recipient: { login: recipient.login, avatarUrl: recipient.avatarUrl },
-    expiresAt: lifetimeEnd(deps.now()).toISOString(),
+    expiresAt: lifetimeEnd(deps.now(), giftLifetimeOf(deps)).toISOString(),
   };
 }
 
@@ -175,7 +175,7 @@ function planChild(deps: DropDeps, recipient: GithubAccount, passUnits: bigint, 
   const dropId = new Uint8Array(randomBytes(16));
   const salt = new Uint8Array(randomBytes(32));
   const rosterCommitment = singleGuestCommitment({ dropId, slot: CHILD_SLOT, shareUnits: passUnits, salt, provider: "github", providerUserId: recipient.id });
-  return { dropId, address: dropAddress(deps.programId, dropId), salt, expiresAt: lifetimeEnd(now), rosterCommitment };
+  return { dropId, address: dropAddress(deps.programId, dropId), salt, expiresAt: lifetimeEnd(now, giftLifetimeOf(deps)), rosterCommitment };
 }
 
 function childRecord(deps: DropDeps, drop: DropRecord, viewer: Viewer, wallet: PublicKey, plan: ChildPlan, pass: PassInput, recipient: GithubAccount): NewDrop {

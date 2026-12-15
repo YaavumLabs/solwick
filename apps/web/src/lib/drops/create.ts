@@ -14,7 +14,7 @@ import { formatTokenAmount } from "./amount";
 import { checkReviewedUnits, quoteBudget, sizingForQuote, type BudgetQuote, type SplitUsd } from "./budget";
 import { rosterCommitment } from "./commitment";
 import { validateDraft, type AmountMode, type ValidDraft } from "./compose";
-import { GIFT_LIFETIME_MS, type DropDeps, type DropToken } from "./deps";
+import { giftLifetimeOf, type DropDeps, type DropToken } from "./deps";
 import { DropError } from "./errors";
 import { parseWallet, requestDigest, scopedIdempotencyKey } from "./inputs";
 
@@ -155,7 +155,8 @@ async function resolveGuest(deps: DropDeps, viewer: Viewer, login: string): Prom
 }
 
 /** A new gift's deadline: seven days from now, in whole seconds as the program stores it. Each child starts its own. */
-export const lifetimeEnd = (now: Date): Date => new Date(Math.floor((now.getTime() + GIFT_LIFETIME_MS) / 1000) * 1000);
+/** The deadline of a gift made now: the lifetime ahead, in whole seconds as the program stores it. */
+export const lifetimeEnd = (now: Date, lifetimeMs: number): Date => new Date(Math.floor((now.getTime() + lifetimeMs) / 1000) * 1000);
 
 /** Checks a draft, prices its budget and resolves its guests, for the review screen. */
 export async function previewDrop(deps: DropDeps, viewer: Viewer, input: unknown): Promise<DropPreview> {
@@ -184,7 +185,7 @@ export async function previewDrop(deps: DropDeps, viewer: Viewer, input: unknown
     usd: quote.usd,
     price: quote.price,
     sizing: sizingForQuote(quote, draft, token.decimals),
-    expiresAt: lifetimeEnd(deps.now()).toISOString(),
+    expiresAt: lifetimeEnd(deps.now(), giftLifetimeOf(deps)).toISOString(),
   };
 }
 
@@ -250,7 +251,7 @@ export async function createDrop(deps: DropDeps, viewer: Viewer, input: unknown)
 
   const mint = new PublicKey(token.mint);
   const dropId = new Uint8Array(randomBytes(16));
-  const expiresAt = lifetimeEnd(now);
+  const expiresAt = lifetimeEnd(now, giftLifetimeOf(deps));
   // Each guest gets a slot in list order and a secret salt of their own, so the public chain reveals nobody.
   const roster = guests.map((guest, slot) => ({
     dropId,

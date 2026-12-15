@@ -97,6 +97,7 @@ export function getDropDeps(): DropDeps {
     now: () => new Date(),
     // marketDeps() re-reads MARKET_DEMO_CONTROLS on every call, as the market routes do.
     market: createDropMarket(marketDeps),
+    giftLifetimeMs: env.giftLifetimeMs(),
   };
 }
 

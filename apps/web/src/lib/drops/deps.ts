@@ -32,6 +32,11 @@ export interface DropDeps {
   readonly market?: DropMarket;
   /** Overrides for the claim allowances below; tests use them. */
   readonly limits?: Partial<DropLimits>;
+  /**
+   * How long new gifts and gifts passed on stay claimable. Unset means seven days. A devnet demo sets a
+   * few minutes (GIFT_LIFETIME_MINUTES) so an expired gift can be refunded on camera.
+   */
+  readonly giftLifetimeMs?: number;
 }
 
 /** The approver pays every claim's fee and the recipient's token account rent, so claims are rationed. */
@@ -48,5 +53,7 @@ export const limitsOf = (deps: DropDeps): DropLimits => ({ ...DEFAULT_LIMITS, ..
 
 /** How long a new gift stays claimable. The program allows 60 seconds to 30 days. */
 export const GIFT_LIFETIME_MS = 7 * 86_400_000;
+/** The lifetime new gifts get from these deps. */
+export const giftLifetimeOf = (deps: Pick<DropDeps, "giftLifetimeMs">): number => deps.giftLifetimeMs ?? GIFT_LIFETIME_MS;
 /** Claims are not prepared this close to the deadline, so one cannot land after it. */
 export const CLAIM_CUTOFF_MS = 90_000;
